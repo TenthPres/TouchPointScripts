@@ -64,11 +64,11 @@ def Get():
                 }))
 
     # Congregational Emails: leaders of org 63 (Emails for Congregants) get saved-search email links
-    # Search condition (rather than raw SQL) so pending/inactive memberships are excluded; leader member types match RoleChecker.
+    # Search condition (rather than raw SQL) so pending/inactive memberships are excluded; "leader" is by attendance type, not member type.
     isCongLeader = q.QueryCount("""
         PeopleIds = '{}'
         AND IsMemberOf( Org=63[Emails for Congregants] ) = 1[True]
-        AND MemberTypeCodes( Org=63[Emails for Congregants] ) IN ( 159[Coordinator], 103[Director], 150[Host], 140[Leader], 160[Teacher] )
+        AND AttendTypeCodes( Org=63[Emails for Congregants] ) = 10[Leader]
     """.format(pid))
     if isCongLeader > 0:
         Data.results.append(model.DynamicData({
