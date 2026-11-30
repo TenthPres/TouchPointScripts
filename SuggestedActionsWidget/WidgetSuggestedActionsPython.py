@@ -58,10 +58,29 @@ def Get():
         if model.InOrg(pid, p['council']):
             if 'emailList' in p:
                 Data.results.append(model.DynamicData({
-                    "path": "/Email/{}".format(p['emailList']),
+                    "path": "/Email/{}?orgid=60&individuals=true".format(p['emailList']),
                     "fa": "envelope",
                     "label": "Send {} Parish Email".format(p['name'])
                 }))
+
+    # Congregational Emails: leaders of org 63 (Emails for Congregants) get saved-search email links
+    isCongLeader = q.QuerySqlInt("""
+        SELECT COUNT(*)
+        FROM OrganizationMembers om
+        JOIN lookup.MemberType mt ON om.MemberTypeId = mt.Id
+        WHERE om.OrganizationId = 63 AND om.PeopleId = {} AND mt.AttendanceTypeId = 10
+    """.format(pid))
+    if isCongLeader > 0:
+        Data.results.append(model.DynamicData({
+            "path": "/Email/854d402b-2837-495b-9e2c-d35fb6e4a32a?orgid=63&individuals=true",
+            "fa": "envelope",
+            "label": "Send Congregational Email"
+        }))
+        Data.results.append(model.DynamicData({
+            "path": "/Email/b736258a-dc6b-497d-ac59-93de9fd3f266?orgid=63&individuals=true",
+            "fa": "envelope-o",
+            "label": "Send Congregational Email - Members Only"
+        }))
 
     CommunionHappeningNowSql = """
                                -- Next Communion
@@ -148,7 +167,7 @@ def Get():
             }))
 
 
-    # View Facilities Tickets
+    # Open Facilities Tickets
     if model.InOrg(pid, 127):
         Data.results.append(model.DynamicData({
             "path": "/PyScript/FacilitiesTicketReport",
