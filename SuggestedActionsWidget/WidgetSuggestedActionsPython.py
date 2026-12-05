@@ -82,6 +82,20 @@ def Get():
             "label": "Send Congregational Email - Members Only"
         }))
 
+    # Nursery Volunteers (org 254) leaders: email the parents of everyone on the All Nursery Rosters search.
+    # parents=true mirrors the bvcms blue toolbar "Parents" link (no orgid, which would switch to an org-level send).
+    isNurseryLeader = q.QueryCount("""
+        PeopleIds = '{}'
+        AND IsMemberOf( Org=254[Nursery Volunteers] ) = 1[True]
+        AND AttendTypeCodes( Org=254[Nursery Volunteers] ) = 10[Leader]
+    """.format(pid))
+    if isNurseryLeader > 0:
+        Data.results.append(model.DynamicData({
+            "path": "/Email/ff0d2dae-ffc1-4665-9da5-3f931e76815d?parents=true",
+            "fa": "envelope",
+            "label": "Send Nursery Parents Email"
+        }))
+
     CommunionHappeningNowSql = """
                                -- Next Communion
                                SELECT COUNT(*) as cnt
