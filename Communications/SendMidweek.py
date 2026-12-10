@@ -37,7 +37,7 @@ authLinkHtml = """
 # the template never has to add them. Only links to the hosts below are tagged; mailto:/tel:/anchors
 # and anything containing a {replacement code} (unsubscribe, view-in-browser, etc.) are left alone.
 TEMPLATE_NAME = "Midweek Template"
-FALLBACK_SUBJECT = "Midweek at Tenth"  # Used if the template's own title can't be read.
+FALLBACK_SUBJECT = "Midweek Update"  # Used if the template's own title can't be read.
 TAG_HOSTS = ("tenth.org", "www.tenth.org", "my.tenth.org")
 UTM_SOURCE = "midweek"
 UTM_MEDIUM = "email"
