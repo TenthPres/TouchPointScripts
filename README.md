@@ -86,6 +86,9 @@ AcctTwo, our accounting firm.
 - [**Scheduler Syncer**](SchedulerSyncer) - Volunteers can sign up in the scheduler, and then automatically be made 
   leaders of the involvements where they actually serve. 
 
+- [**Send Midweek**](Communications) - Sends our weekly Midweek email from an Unlayer template, filling in this week's content 
+from the website and automatically adding UTM parameters to links, so no one has to remember to add them in the template.
+
 - [**Vital Stats Widget** *With Bars!*](VitalStatsWidget) - Add a subtle bar chart to your Vital Stats widget. 
 
 ## Tools Under Development
