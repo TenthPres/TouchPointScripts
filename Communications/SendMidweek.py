@@ -1,5 +1,4 @@
 import json
-from pprint import pprint
 from random import randrange
 from datetime import date
 import re
@@ -48,7 +47,7 @@ hostPattern = re.compile(r'^https?://([^/?#:]+)', re.IGNORECASE)
 
 
 def tag_url(url):
-    if "{" in url or "utm_" in url:
+    if "{" in url or "utm_" in url.lower():
         return url
     m = hostPattern.match(url)
     if not m or m.group(1).lower() not in TAG_HOSTS:
