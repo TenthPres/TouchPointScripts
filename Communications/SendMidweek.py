@@ -38,9 +38,10 @@ authLinkHtml = """
 TEMPLATE_NAME = "Midweek Template"
 FALLBACK_SUBJECT = "Midweek Update"  # Used if the template's own title can't be read.
 TAG_HOSTS = ("tenth.org", "www.tenth.org", "my.tenth.org")
-UTM_SOURCE = "midweek"
+UTM_SOURCE = "email"
 UTM_MEDIUM = "email"
-UTM_CAMPAIGN = "midweek-" + date.today().strftime("%Y%m%d")
+UTM_CAMPAIGN = "midweek-" + date.today().strftime("%Y-%m-%d")
+UTM_CONTENT = "body"
 
 hrefPattern = re.compile(r'''(href\s*=\s*)(["'])(.*?)\2''', re.IGNORECASE | re.DOTALL)
 hostPattern = re.compile(r'^https?://([^/?#:]+)', re.IGNORECASE)
@@ -56,7 +57,7 @@ def tag_url(url):
     if "#" in url:
         url, fragment = url.split("#", 1)
         fragment = "#" + fragment
-    utm = "utm_source={}&amp;utm_medium={}&amp;utm_campaign={}".format(UTM_SOURCE, UTM_MEDIUM, UTM_CAMPAIGN)
+    utm = "utm_source={}&amp;utm_medium={}&amp;utm_campaign={}&amp;utm_content={}".format(UTM_SOURCE, UTM_MEDIUM, UTM_CAMPAIGN, UTM_CONTENT)
     joiner = "&amp;" if "?" in url else "?"
     if url.endswith("?") or url.endswith("&") or url.endswith("&amp;"):
         joiner = ""
