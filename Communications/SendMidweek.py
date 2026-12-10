@@ -32,6 +32,55 @@ authLinkHtml = """
 
 
 
+# Link tagging
+# The template is read here and every qualifying link gets UTM parameters added, so whoever edits
+# the template never has to add them. Only links to the hosts below are tagged; mailto:/tel:/anchors
+# and anything containing a {replacement code} (unsubscribe, view-in-browser, etc.) are left alone.
+TEMPLATE_NAME = "Midweek Template"
+FALLBACK_SUBJECT = "Midweek at Tenth"  # Used if the template's own title can't be read.
+TAG_HOSTS = ("tenth.org", "www.tenth.org", "my.tenth.org")
+UTM_SOURCE = "midweek"
+UTM_MEDIUM = "email"
+UTM_CAMPAIGN = "midweek-" + date.today().strftime("%Y%m%d")
+
+hrefPattern = re.compile(r'''(href\s*=\s*)(["'])(.*?)\2''', re.IGNORECASE | re.DOTALL)
+hostPattern = re.compile(r'^https?://([^/?#:]+)', re.IGNORECASE)
+
+
+def tag_url(url):
+    if "{" in url or "utm_" in url:
+        return url
+    m = hostPattern.match(url)
+    if not m or m.group(1).lower() not in TAG_HOSTS:
+        return url
+    fragment = ""
+    if "#" in url:
+        url, fragment = url.split("#", 1)
+        fragment = "#" + fragment
+    utm = "utm_source={}&amp;utm_medium={}&amp;utm_campaign={}".format(UTM_SOURCE, UTM_MEDIUM, UTM_CAMPAIGN)
+    joiner = "&amp;" if "?" in url else "?"
+    if url.endswith("?") or url.endswith("&") or url.endswith("&amp;"):
+        joiner = ""
+    return url + joiner + utm + fragment
+
+
+def tag_links(html):
+    return hrefPattern.sub(lambda m: m.group(1) + m.group(2) + tag_url(m.group(3)) + m.group(2), html)
+
+
+def load_template():
+    # Unlayer templates are stored as a JSON wrapper; the HTML is in rawHtml/html.
+    body = model.Content(TEMPLATE_NAME)
+    try:
+        payload = json.loads(body)
+        html = payload.get('rawHtml') or payload.get('html')
+    except ValueError:
+        html = body
+    if not html:
+        raise Exception("Could not read HTML from template '{}'".format(TEMPLATE_NAME))
+    return html
+
+
 sending = False
 query = "PeopleIds = '12255'"
 
@@ -78,7 +127,13 @@ if sending:
         emailData.append(recipientData)
         pidList.append(pid)
 
-    model.EmailContentWithPythonData(query, 22029, "midweek@tenth.org", "Tenth Presbyterian Church", "Midweek Template", emailData)
+    try:
+        subject = model.TitleContent(TEMPLATE_NAME) or FALLBACK_SUBJECT
+    except:
+        subject = FALLBACK_SUBJECT
+
+    # Same as EmailContentWithPythonData, but with the template HTML passed in after link tagging.
+    model.EmailWithPythonData(query, 22029, "midweek@tenth.org", "Tenth Presbyterian Church", subject, tag_links(load_template()), emailData)
 
     print("REDIRECT=https://my.tenth.org/PyScript/SendMidweek")
 
