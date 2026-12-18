@@ -49,7 +49,7 @@ def GetFamilyIdsFromPlacardId(placardId):
     return q.QuerySqlInts(sql)
 
 
-def CreateParkingPlacard(year, peopleId, useTemplate = True, accessible = False):
+def CreateParkingPlacard(year, peopleId, useTemplate = True, accessible = False, kioskToken = ""):
 
     evName = evPrefix + str(year)
     peopleId = int(peopleId)
@@ -69,6 +69,7 @@ def CreateParkingPlacard(year, peopleId, useTemplate = True, accessible = False)
         "label": "Issued to the {} Family".format(p.Family.HeadOfHousehold.Name),
         "template": str(year) + ("A" if accessible else ""),
         "parkingId": parkingId,
+        "kioskToken": kioskToken,
         "token": WEST_API_TOKEN
     })
 
@@ -90,14 +91,19 @@ if model.Data.InvolvementId == 447:
 
     url = ""
 
-    if model.Data['53c2b484-d277-4700-908f-a7f869563ba9'] == "kiosk":
+    # Form mode is "home", "kiosk" (legacy), or "kiosk:<token>", where the token is a random per-session value from the
+    # kiosk page's JS (west shims.js), used to fetch this exact placard for printing.
+    formMode = str(model.Data['53c2b484-d277-4700-908f-a7f869563ba9'] or "")
+
+    if formMode == "kiosk" or formMode.startswith("kiosk:"):
         try:
-            url = CreateParkingPlacard(year, model.Data.PeopleId, False, acc)
+            kioskToken = formMode[6:] if formMode.startswith("kiosk:") else ""
+            url = CreateParkingPlacard(year, model.Data.PeopleId, False, acc, kioskToken)
 
         except Exception as e:
-            model.Email("PeopleId = 12255", 22029, "dbhelp@tenth.org", "Tenth Church Administration", "Parking Placard Exception", e)
+            model.Email("PeopleId = 12255", 22029, "dbhelp@tenth.org", "Tenth Church Administration", "Parking Placard Exception", str(e))
 
-        # document is sent for printing by virtue of being the latest generated from the kiosk, and pops up at the print station.
+        # The kiosk page fetches the placard stored under its token and prints it.
 
     try:
         url = CreateParkingPlacard(year, model.Data.PeopleId, True, acc)

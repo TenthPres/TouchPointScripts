@@ -89,6 +89,7 @@ QuestionMessageType = "08dd8d31-b343-4bd3-a49e-ecad59084236"   # Question / Comm
 QuestionVolunteer = "2e7eb28a-44f7-418a-9285-9455cad7cac5"     # Your first and last name (volunteer, hidden section)
 QuestionDemographics = "84215089-0ee9-4f23-b044-a3e4ae4d323a"  # demographics checkboxes (hidden section)
 QuestionNotes = "ab47eabb-7133-4686-bd66-5173faafc1cb"         # Notes from Interaction (hidden section)
+QuestionShare = "95d8a06b-91a1-4c00-9b40-dbb8dc9daa55"         # Who can we share it with? (shown for Prayer Request)
 
 # The keyworded Note written for each card; the keyword is looked up by its code.
 NoteKeywordCode = "Welcome"
@@ -113,6 +114,13 @@ QNameSource = "Heard About Tenth"             # checkboxes, same labels as the f
 QNameSourceOther = "Heard About Tenth: Other" # single-line text; anything entered besides the listed options
 QNameNotes = "Interaction Notes"              # multi-line text
 QNameMessageType = "Message Type"             # dropdown: Question, Comment, Prayer Request, Facility Issue
+QNameShare = "Share Prayer Request with"      # checkboxes on the Prayer Request keyword
+# The form's sharing answer -> the options ticked on the Prayer Request keyword's sharing question.
+ShareOptionsByAnswer = {
+    "Church leaders only": ["Elders", "Diaconate"],
+    "Church leaders and my groups": ["Elders", "Diaconate", "Small Group or Class"],
+    "The congregation": ["Members"],
+}
 
 # Safety switch: while False, the scheduled Monday and Tuesday runs only report what they would send.
 EmailsEnabled = False
@@ -525,6 +533,7 @@ def RunOnEnroll():
     notes = str(model.Data[QuestionNotes] or "").strip()
     message = str(model.Data[QuestionMessage] or "").strip()
     messageType = str(model.Data[QuestionMessageType] or "").strip()
+    shareAnswer = str(model.Data[QuestionShare] or "").strip() if messageType == "Prayer Request" else ""
     sources = AnswerValues(QuestionSource)
     demoLabels = [d for d in AnswerValues(QuestionDemographics) if d in DemographicCodes]
 
@@ -579,6 +588,7 @@ def RunOnEnroll():
         QNameSourceOther: "; ".join(other),
         QNameNotes: notes,
         QNameMessageType: messageType,
+        QNameShare: ShareOptionsByAnswer.get(shareAnswer, []),
     })
 
 
