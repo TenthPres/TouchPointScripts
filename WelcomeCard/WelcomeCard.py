@@ -605,13 +605,17 @@ function build(fam) {
   var fm = document.createElement('label'); var fc = document.createElement('input'); fc.type = 'checkbox';
   fc.checked = !!m.fromMe;
 
+  var previewCtl = null;
   function refresh() {
+    if (previewCtl) { previewCtl.abort(); previewCtl = null; }   // a newer request replaces any still in flight
     if (m.edited) return;
     var body = new URLSearchParams({familyId: fam.id, talked: m.talked ? '1' : '0',
       fromMe: m.fromMe ? '1' : '0', demo: (m.demo || []).join('|')});
-    fetch(D.action + '?v=preview', {method: 'POST', body: body})
+    var ctl = previewCtl = new AbortController();
+    fetch(D.action + '?v=preview', {method: 'POST', body: body, signal: ctl.signal})
       .then(function (r) { return r.text(); })
-      .then(function (t) { if (!m.edited) pv.innerHTML = t; });
+      .then(function (t) { if (!m.edited && previewCtl === ctl) pv.innerHTML = t; })
+      .catch(function (e) { if (e.name !== 'AbortError') throw e; });
   }
   var ed = null;
   function startEditor() {
@@ -632,7 +636,7 @@ function build(fam) {
     pv.className = 'pv' + (m.edited ? '' : ' auto');
     revert.style.display = m.edited ? '' : 'none';
     fc.disabled = !!m.edited;
-    if (m.edited) { fc.checked = true; m.fromMe = true; startEditor(); } else { stopEditor(); }
+    if (m.edited) { if (previewCtl) { previewCtl.abort(); previewCtl = null; } fc.checked = true; m.fromMe = true; startEditor(); } else { stopEditor(); }
   }
   function changed() { refresh(); post(fam, d); }
 
