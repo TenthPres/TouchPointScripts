@@ -99,6 +99,12 @@ NoteKeywordCodesByType = {
     "Prayer Request": "Prayer Request",
     "Facility Issue": "Facility Issue",
 }
+# A card marked "Facility Issue" is emailed straight away to facilities@tenth.org (from welcome@tenth.org) and is
+# left out of the volunteer/welcome follow-up.  Email goes to people records, not bare addresses, so this is a
+# TouchPoint search for whoever holds that address, e.g. "PeopleId = 12345".  Empty = nothing is sent.
+FacilitiesRecipientQuery = ""
+FacilitiesFromName = "Tenth Welcome Card"
+
 # Names of the questions to create on the "Welcome" keyword.  Answers are stored in the ones that exist.
 # Checkbox options should be named exactly like the form's labels.
 QNameVolunteer = "Volunteer"                  # single-line text
@@ -560,6 +566,9 @@ def RunOnEnroll():
     noteId = model.CreateTaskNote(NoteOwnerPeopleId, peopleId, None, None, True, None, message or None, None,
                                   keywordIds if keywordIds else None, False)
 
+    if messageType == "Facility Issue":
+        HandleFacilityIssue(person, message, volunteerTyped, notes)
+
     volunteerText = volunteerTyped
     if volunteerTyped and volunteerId is None:
         volunteerText = "{} (not matched to the schedule)".format(volunteerTyped)
@@ -571,6 +580,32 @@ def RunOnEnroll():
         QNameNotes: notes,
         QNameMessageType: messageType,
     })
+
+
+def HandleFacilityIssue(person, message, volunteerTyped, notes):
+    """Email the facilities team right away, and keep this card out of the follow-up process."""
+    # not a visitor to welcome: remember it as handled so neither the Monday list nor the Tuesday email includes it
+    state = LoadState()
+    state["sent"][str(person.PeopleId)] = "facility-issue"
+    SaveState(state)
+
+    if not FacilitiesRecipientQuery:
+        return
+    body = (
+        "<p>A facility issue was reported on a welcome card.</p>"
+        "<p><b>Issue:</b><br/>{msg}</p>"
+        "<p><b>Reported by:</b> {name}<br/>Email: {email}<br/>Phone: {phone}</p>"
+        "{vol}{extra}"
+    ).format(
+        msg=esc(message or "(no description given)").replace("\n", "<br/>"),
+        name=esc("{} {}".format(person.FirstName, person.LastName)),
+        email=esc(person.EmailAddress or "none given"),
+        phone=esc(person.CellPhone or "none given"),
+        vol=("<p>Card entered by: {}</p>".format(esc(volunteerTyped)) if volunteerTyped else ""),
+        extra=("<p>Notes: {}</p>".format(esc(notes).replace("\n", "<br/>")) if notes else ""),
+    )
+    model.Email(FacilitiesRecipientQuery, QueuedByPeopleId, ChurchFromAddress, FacilitiesFromName,
+                "Facility Issue Reported", body)
 
 
 def KeywordIdsForCodes(codes):
