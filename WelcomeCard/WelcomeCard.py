@@ -1,0 +1,436 @@
+# Pckgd
+# Title: Welcome Card
+# Description: Manages the welcome card process for new visitors, coordinating volunteer follow-up and communication.
+# Updates from: GitHub/TenthPres/TouchPointScripts/WelcomeCard/WelcomeCard.py
+# Version: 1.1.0
+# License: AGPL-3.0
+# Author: James at Tenth
+
+# Flow (see the "Welcome Card Process" emails):
+#   Sunday           Visitors register on OnlineReg/501 (kiosk or paper card typed in later).
+#   Monday noon      MondayNoon: each sanctuary-area volunteer gets an email with a personal link to a page
+#                    (v=volmark) where they mark who they talked to, add demographics, and customize the message.
+#   Tuesday morning  TuesdayMorning: each pending visitor family gets a welcome email, "from" the volunteer who
+#                    opted in, otherwise from the preacher.
+#
+# Volunteers do not log in.  Each Monday email carries a personal token; the page accepts either that token or
+# a logged-in user.  State (marks, tokens, who has been emailed) lives in one JSON text content.
+
+import json
+import uuid
+from datetime import datetime, timedelta
+
+# ==================== Settings ====================
+
+RegistrationOrgId = 501          # the Welcome Card registration
+SchedulerOrgId = 374             # sanctuary-area Scheduler involvement; those serving in the past week get the email
+AlwaysIncludedOrgId = 503        # members get the Monday email regardless of schedule
+LookbackDays = 14               # visitors enrolled within this window and not yet emailed are "pending"
+TokenDays = 10                   # volunteer links stop working after this many days
+
+StateFile = "WelcomeCardState.json"
+QueuedByPeopleId = 22029         # same sender-of-record the other scripts use
+AdminFromAddress = "dbhelp@tenth.org"
+AdminFromName = "Tenth Church Administration"
+ChurchFromAddress = "welcome@tenth.org"   # TODO: confirm; volunteers' own addresses can't be used as the From address
+PageUrl = "https://my.tenth.org/PyScript/WelcomeCard"
+
+# Preacher lookup is TBD (an API, which depends on the service and maybe submission time).  Until it exists, the
+# senior pastor is the default.  0 means "not configured"; the Tuesday send then refuses to run rather than
+# sending as the wrong person.
+DefaultPreacherPeopleId = 0
+
+# The class the visitor is invited to.  Normally Intro to Tenth; set to JX (or both) for special weeks.
+InviteClass = {
+    "name": "Intro to Tenth",
+    "when": "TBD",       # e.g. "Sunday, January 4 at 11:45am in the Chapel"
+    "url": "https://www.tenth.org/intro",
+}
+IntroOrgId = 0                   # if set, visitors who attended this org in the last 7 days are skipped on Tuesday
+
+Demographics = [
+    "Children (Preschool-aged)", "Children (Elementary-aged)", "Youth (Grades 6-12)", "College",
+    "20s/30s", "40s/50s", "60+", "Men", "Women", "Married",
+]
+
+model.Transactional = True
+
+
+# ==================== Helpers ====================
+
+def esc(s):
+    if s is None:
+        return ""
+    s = s if isinstance(s, basestring) else str(s)
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def json_for_script(obj):
+    # safe to embed inside a <script> block
+    return json.dumps(obj).replace("</", "<\\/")
+
+
+def today():
+    return datetime.now().date()
+
+
+def LoadState():
+    raw = model.TextContent(StateFile) or "{}"
+    state = json.loads(raw)
+    for k in ("marks", "tokens", "sent"):
+        state.setdefault(k, {})
+    return state
+
+
+def SaveState(state):
+    # drop expired tokens so the file doesn't grow forever
+    now = today().isoformat()
+    state["tokens"] = dict((t, v) for t, v in state["tokens"].items() if v.get("exp", "") >= now)
+    model.WriteContentText(StateFile, json.dumps(state, indent=1))
+
+
+def NameLooksCombined(first):
+    # "Jack & Jill" in the first name field is one person record standing in for several people
+    f = (first or "").lower()
+    return "&" in f or " and " in f or "+" in f or "," in f
+
+
+def GetPendingVisitors(state):
+    """Registrants in the Welcome Card org who haven't been emailed yet, grouped by family."""
+    rows = q.QuerySql("""
+        SELECT p.PeopleId, p.FirstName, p.NickName, p.LastName, p.FamilyId, p.EmailAddress, om.EnrollmentDate
+        FROM OrganizationMembers om
+        JOIN People p ON p.PeopleId = om.PeopleId
+        WHERE om.OrganizationId = {0}
+          AND om.EnrollmentDate >= DATEADD(day, -{1}, CAST(GETDATE() AS DATE))
+        ORDER BY p.LastName, p.FirstName
+    """.format(RegistrationOrgId, LookbackDays))
+
+    families = {}
+    for r in rows:
+        if str(r.PeopleId) in state["sent"]:
+            continue
+        fam = families.setdefault(str(r.FamilyId), {"familyId": r.FamilyId, "people": []})
+        first = r.NickName or r.FirstName or ""
+        fam["people"].append({
+            "peopleId": r.PeopleId,
+            "first": first,
+            "last": r.LastName or "",
+            "email": r.EmailAddress or "",
+            "combined": NameLooksCombined(first),
+        })
+    return families
+
+
+def FamilyLabel(fam):
+    names = ", ".join("{} {}".format(p["first"], p["last"]).strip() for p in fam["people"])
+    return names
+
+
+def GetScheduledVolunteers():
+    """Everyone who gets the Monday email: people who served in the sanctuary-area Scheduler involvement during
+    the past week, plus standing members of the always-included group.  Rows have PeopleId, NickName,
+    FirstName, LastName."""
+    return q.QuerySql("""
+        SELECT p.PeopleId, p.NickName, p.FirstName, p.LastName
+        FROM People p
+        WHERE p.PeopleId IN (
+            SELECT tsmv.PeopleId
+            FROM TimeSlotMeetingVolunteers tsmv
+            JOIN TimeSlotMeetings tsm ON tsm.TimeSlotMeetingId = tsmv.TimeSlotMeetingId
+            JOIN Meetings m ON m.MeetingId = tsm.MeetingId
+            WHERE tsmv.IsActive = 1
+              AND m.OrganizationId = {0}
+              AND tsm.MeetingDateTime >= DATEADD(day, -6, CAST(GETDATE() AS DATE))
+              AND tsm.MeetingDateTime < GETDATE()
+            UNION
+            SELECT om.PeopleId FROM OrganizationMembers om WHERE om.OrganizationId = {1}
+        )
+    """.format(SchedulerOrgId, AlwaysIncludedOrgId))
+
+
+def MatchVolunteerName(typed, volunteers):
+    """Map the kiosk's free-text volunteer name onto the scheduled roster.  Returns a PeopleId or None.
+    Matching against the roster (not the whole database) keeps this reliable: first name usually suffices."""
+    typed = (typed or "").strip().lower()
+    if typed == "":
+        return None
+    parts = typed.split()
+    hits = []
+    for v in volunteers:
+        first = (v.NickName or v.FirstName or "").lower()
+        last = (v.LastName or "").lower()
+        if parts[0] != first and parts[0] != (v.FirstName or "").lower():
+            continue
+        if len(parts) > 1 and not last.startswith(parts[-1].rstrip(".")):
+            continue
+        hits.append(v.PeopleId)
+    return hits[0] if len(hits) == 1 else None
+
+
+def GetPreacherPeopleId():
+    # TODO: call the preacher API once it exists (service/submission time dependent)
+    return DefaultPreacherPeopleId
+
+
+def NewToken(state, peopleId):
+    token = uuid.uuid4().hex
+    state["tokens"][token] = {"pid": peopleId, "exp": (today() + timedelta(days=TokenDays)).isoformat()}
+    return token
+
+
+def VolunteerForRequest(state):
+    """The volunteer making this request: a valid personal token, or a logged-in user.  None if neither."""
+    t = Data.t
+    if t:
+        entry = state["tokens"].get(t)
+        if entry and entry.get("exp", "") >= today().isoformat():
+            return entry["pid"]
+        return None
+    if model.UserPeopleId > 0:
+        return model.UserPeopleId
+    return None
+
+
+# ==================== Monday noon: email the volunteers ====================
+
+def RunMondayNoon():
+    state = LoadState()
+    families = GetPendingVisitors(state)
+    if len(families) == 0:
+        print("No pending visitors.")
+        return
+
+    items = ""
+    for fam in sorted(families.values(), key=lambda f: FamilyLabel(f)):
+        items += "<li>{}</li>".format(esc(FamilyLabel(fam)))
+    list_html = "<ul>{}</ul>".format(items)
+
+    volunteers = GetScheduledVolunteers()
+    for v in volunteers:
+        token = NewToken(state, v.PeopleId)
+        link = "{}?v=volmark&t={}".format(PageUrl, token)
+        body = (
+            "<p>Hi {name},</p>"
+            "<p>Thank you for serving this past Sunday! These new visitors filled out welcome cards:</p>"
+            "{list}"
+            "<p>If you had a conversation with any of them, please let us know. You can also add a bit about "
+            "them and personalize the welcome message they'll receive tomorrow. If you don't mark anyone, they'll "
+            "get our standard welcome.</p>"
+            "<p><a href=\"{link}\">Tell us who you talked to</a></p>"
+            "<p>Thank you,<br/>Tenth Church Administration</p>"
+        ).format(name=esc(v.NickName or v.FirstName), list=list_html, link=link)
+        model.Email(str(v.PeopleId), QueuedByPeopleId, AdminFromAddress, AdminFromName,
+                    "New Visitors This Week - Who Did You Talk To?", body)
+
+    SaveState(state)
+    print("Emailed {} volunteers about {} families.".format(len(volunteers), len(families)))
+
+
+# ==================== Volunteer page ====================
+
+def RenderVolunteerPage(state, volunteerId):
+    families = GetPendingVisitors(state)
+    mine = {}
+    for famId, byVol in state["marks"].items():
+        if str(volunteerId) in byVol:
+            mine[famId] = byVol[str(volunteerId)]
+
+    page_data = {
+        "token": Data.t or "",
+        "action": "/PyScriptForm/{}".format(model.ScriptName),
+        "demographics": Demographics,
+        "families": [
+            {"id": f["familyId"], "label": FamilyLabel(f),
+             "combined": any(p["combined"] for p in f["people"])}
+            for f in sorted(families.values(), key=lambda f: FamilyLabel(f))
+        ],
+        "mine": mine,
+    }
+
+    print("""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Welcome Card - Who did you talk to?</title>
+<style>
+ body{font-family:Arial,sans-serif;margin:0;padding:16px;background:#f5f5f5}
+ .wrap{max-width:760px;margin:0 auto;background:#fff;padding:20px;border-radius:8px}
+ .fam{border:1px solid #ddd;border-radius:6px;padding:12px;margin:10px 0}
+ .fam label.hd{font-weight:bold;font-size:1.05em;display:block}
+ .more{display:none;margin-top:10px}
+ .fam.on .more{display:block}
+ .demo label{display:inline-block;margin:2px 10px 2px 0;font-weight:normal}
+ textarea{width:100%;min-height:80px;box-sizing:border-box}
+ .note{color:#777;font-size:.9em}
+ .st{color:#2a7;font-size:.85em;margin-left:8px}
+</style></head><body><div class="wrap">
+<h1>Who did you talk to?</h1>
+<p>Check anyone you had a conversation with. Everything saves as you go.</p>
+<div id="list"></div>
+<script>
+var D = """ + json_for_script(page_data) + """;
+function post(fam, el) {
+  var m = D.mine[fam.id] || {};
+  var body = new URLSearchParams({t: D.token, familyId: fam.id,
+    talked: m.talked ? '1' : '0', fromMe: m.fromMe ? '1' : '0',
+    message: m.message || '', demo: (m.demo || []).join('|')});
+  var st = el.querySelector('.st'); st.textContent = 'Saving...';
+  fetch(D.action + '?v=save', {method: 'POST', body: body})
+    .then(function (r) { return r.text(); })
+    .then(function (t) { st.textContent = t.indexOf('OK') === 0 ? 'Saved' : 'Not saved - try reloading'; });
+}
+function build(fam) {
+  var m = D.mine[fam.id] = D.mine[fam.id] || {};
+  var d = document.createElement('div'); d.className = 'fam' + (m.talked ? ' on' : '');
+  var h = document.createElement('label'); h.className = 'hd';
+  var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!m.talked;
+  h.appendChild(cb); h.appendChild(document.createTextNode(' ' + fam.label));
+  var st = document.createElement('span'); st.className = 'st'; h.appendChild(st);
+  d.appendChild(h);
+  if (fam.combined) {
+    var n = document.createElement('div'); n.className = 'note';
+    n.textContent = 'This card may list more than one person.'; d.appendChild(n);
+  }
+  var more = document.createElement('div'); more.className = 'more';
+  var demo = document.createElement('div'); demo.className = 'demo';
+  demo.appendChild(document.createTextNode('What do you reasonably believe about them? '));
+  D.demographics.forEach(function (name) {
+    var l = document.createElement('label'); var c = document.createElement('input'); c.type = 'checkbox';
+    c.checked = (m.demo || []).indexOf(name) >= 0;
+    c.onchange = function () {
+      m.demo = D.demographics.filter(function (x, i) { return demo.querySelectorAll('input')[i].checked; });
+      post(fam, d);
+    };
+    l.appendChild(c); l.appendChild(document.createTextNode(' ' + name)); demo.appendChild(l);
+  });
+  more.appendChild(demo);
+  var fm = document.createElement('label'); var fc = document.createElement('input'); fc.type = 'checkbox';
+  fc.checked = !!m.fromMe; fc.onchange = function () { m.fromMe = fc.checked; post(fam, d); };
+  fm.appendChild(fc); fm.appendChild(document.createTextNode(' Send the welcome email from me'));
+  more.appendChild(fm);
+  var ta = document.createElement('textarea'); ta.placeholder = 'Optional: add a personal note to the welcome email';
+  ta.value = m.message || ''; ta.onchange = function () { m.message = ta.value; post(fam, d); };
+  more.appendChild(ta); d.appendChild(more);
+  cb.onchange = function () { m.talked = cb.checked; d.className = 'fam' + (cb.checked ? ' on' : ''); post(fam, d); };
+  return d;
+}
+var list = document.getElementById('list');
+if (!D.families.length) { list.textContent = 'No new visitors to review.'; }
+D.families.forEach(function (f) { list.appendChild(build(f)); });
+</script></div></body></html>""")
+
+
+def SaveMark(state, volunteerId):
+    famId = str(Data.familyId)
+    pending = GetPendingVisitors(state)
+    if famId not in pending:
+        print("Unknown family")
+        return
+
+    allowed = set(Demographics)
+    demo = [d for d in (Data.demo or "").split("|") if d in allowed]
+    mark = {
+        "talked": Data.talked == "1",
+        "fromMe": Data.fromMe == "1",
+        "message": (Data.message or "")[:1000],
+        "demo": demo,
+    }
+    byVol = state["marks"].setdefault(famId, {})
+    byVol[str(volunteerId)] = mark
+    SaveState(state)
+    print("OK")
+
+
+# ==================== Tuesday morning: email the visitors ====================
+
+def VisitorAttendedIntro(peopleId):
+    if not IntroOrgId:
+        return False
+    rows = q.QuerySql("""
+        SELECT TOP 1 1 AS x FROM Attend
+        WHERE PeopleId = {0} AND OrganizationId = {1} AND AttendanceFlag = 1
+          AND MeetingDate >= DATEADD(day, -7, GETDATE())
+    """.format(peopleId, IntroOrgId))
+    return len(list(rows)) > 0
+
+
+def PickSender(fam, state):
+    """Returns (peopleId, talked) - the volunteer who opted in, otherwise the preacher."""
+    talked = False
+    sender = None
+    for volId, mark in state["marks"].get(str(fam["familyId"]), {}).items():
+        if mark.get("talked"):
+            talked = True
+            if mark.get("fromMe") and sender is None:
+                sender = int(volId)
+    return (sender if sender is not None else GetPreacherPeopleId()), talked
+
+
+def RunTuesdayMorning():
+    state = LoadState()
+    families = GetPendingVisitors(state)
+    if len(families) == 0:
+        print("No pending visitors.")
+        return
+
+    if not GetPreacherPeopleId():
+        print("No default preacher configured; not sending.")
+        return
+
+    sentCount = 0
+    for fam in families.values():
+        recipients = [p for p in fam["people"] if p["email"] and not VisitorAttendedIntro(p["peopleId"])]
+        if len(recipients) == 0:
+            continue
+
+        senderId, talked = PickSender(fam, state)
+        sender = model.GetPerson(senderId)
+        if sender is None:
+            continue
+
+        notes = []
+        for volId, mark in state["marks"].get(str(fam["familyId"]), {}).items():
+            if mark.get("talked") and (mark.get("message") or "").strip():
+                notes.append("<p>{}</p>".format(esc(mark["message"]).replace("\n", "<br/>")))
+
+        greeting = ", ".join(p["first"] for p in recipients)
+        opener = ("It was great to talk with you on Sunday." if talked
+                  else "We're so glad you were able to join us on Sunday.")
+        body = (
+            "<p>Hi {greeting},</p><p>{opener} Welcome to Tenth!</p>{notes}"
+            "<p>We'd love to see you again this Sunday. If you'd like to get to know us better, "
+            "our next <a href=\"{url}\">{cls}</a> is {when}.</p>"
+            "<p>{name}</p>"
+        ).format(greeting=esc(greeting), opener=opener, notes="".join(notes), url=InviteClass["url"],
+                 cls=esc(InviteClass["name"]), when=esc(InviteClass["when"]), name=esc(sender.Name))
+
+        ids = ",".join(str(p["peopleId"]) for p in recipients)
+        model.Email("PeopleIds = '{}'".format(ids), QueuedByPeopleId, ChurchFromAddress, sender.Name,
+                    "Welcome to Tenth", body)
+        for p in recipients:
+            state["sent"][str(p["peopleId"])] = today().isoformat()
+        sentCount += 1
+
+    SaveState(state)
+    print("Sent {} welcome emails.".format(sentCount))
+
+
+# ==================== Routing ====================
+
+if Data.welcomeCardCaller == "MondayNoon":
+    RunMondayNoon()
+
+elif Data.welcomeCardCaller == "TuesdayMorning":
+    RunTuesdayMorning()
+
+elif Data.v == "volmark" or Data.v == "save":
+    state = LoadState()
+    volunteerId = VolunteerForRequest(state)
+    if volunteerId is None:
+        print("This link has expired or is not valid. Please use the link in your most recent email.")
+    elif Data.v == "save" and model.HttpMethod == "post":
+        SaveMark(state, volunteerId)
+    else:
+        RenderVolunteerPage(state, volunteerId)
+
+else:
+    print("REDIRECT=https://my.tenth.org/")
