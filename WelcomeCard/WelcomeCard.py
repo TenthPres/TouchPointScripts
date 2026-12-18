@@ -149,7 +149,7 @@ def today():
 def LoadState():
     raw = model.TextContent(StateFile) or "{}"
     state = json.loads(raw)
-    for k in ("marks", "tokens", "sent"):
+    for k in ("marks", "tokens", "sent", "pending"):
         state.setdefault(k, {})
     return state
 
@@ -581,20 +581,24 @@ def RunOnEnroll():
     volunteerText = volunteerTyped
     if volunteerTyped and volunteerId is None:
         volunteerText = "{} (not matched to the schedule)".format(volunteerTyped)
+    answers = {
+        QNameVolunteer: volunteerText,
+        QNameDemographics: demoLabels,
+        QNameSource: [s for s in sources if s in SourceCodes],
+        QNameSourceOther: "; ".join(other),
+        QNameNotes: notes,
+        QNameMessageType: messageType,
+        QNameShare: ShareOptionsByAnswer.get(shareAnswer, []),
+    }
     try:
-        StoreNoteAnswers(noteId, {
-            QNameVolunteer: volunteerText,
-            QNameDemographics: demoLabels,
-            QNameSource: [s for s in sources if s in SourceCodes],
-            QNameSourceOther: "; ".join(other),
-            QNameNotes: notes,
-            QNameMessageType: messageType,
-            QNameShare: ShareOptionsByAnswer.get(shareAnswer, []),
-        })
+        StoreNoteAnswers(noteId, answers)
     except Exception as e:
-        # the note and family values are already saved; report why the answers weren't
-        model.Email("PeopleId = 12255", QueuedByPeopleId, AdminFromAddress, AdminFromName,
-                    "Welcome Card note answers not saved", "Note {}: {}".format(noteId, e))
+        # WORKAROUND: TouchPoint's note-edit call throws when nobody is logged in (anonymous kiosk).  Keep the
+        # answers and apply them the next time a staff member opens this script (see ApplyPendingAnswers).
+        # Remove this once the TouchPoint bug is fixed.
+        state = LoadState()
+        state["pending"][str(noteId)] = {"answers": answers, "error": str(e)}
+        SaveState(state)
 
 
 def HandleFacilityIssue(person, message, volunteerTyped, notes):
@@ -681,6 +685,22 @@ def StoreNoteAnswers(noteId, answers):
         model.SetTaskNoteKeywordIds(noteId, keywordIds)
 
 
+def ApplyPendingAnswers():
+    """Save note answers that couldn't be saved at submission time.  Needs a logged-in user, because
+    TouchPoint's note-edit call does.  Returns (saved, still waiting)."""
+    state = LoadState()
+    saved = 0
+    for noteId in list(state["pending"].keys()):
+        try:
+            StoreNoteAnswers(int(noteId), state["pending"][noteId]["answers"])
+            del state["pending"][noteId]
+            saved += 1
+        except Exception as e:
+            state["pending"][noteId]["error"] = str(e)
+    SaveState(state)
+    return saved, len(state["pending"])
+
+
 # ==================== Routing ====================
 
 def EnrollingOrgId():
@@ -709,7 +729,16 @@ elif Data.welcomeCardCaller == "MondayNoon":
 elif Data.welcomeCardCaller == "TuesdayMorning":
     RunTuesdayMorning()
 
+elif Data.v == "applyanswers":
+    if model.UserPeopleId > 0:
+        saved, waiting = ApplyPendingAnswers()
+        print("Saved answers for {} notes; {} still waiting.".format(saved, waiting))
+    else:
+        print("Please log in to TouchPoint first.")
+
 elif Data.v == "volmark" or Data.v == "save":
+    if model.UserPeopleId > 0 and not Data.t:
+        ApplyPendingAnswers()    # opportunistic: staff opening the volunteer page also clears the queue
     state = LoadState()
     volunteerId = VolunteerForRequest(state)
     if volunteerId is None:
