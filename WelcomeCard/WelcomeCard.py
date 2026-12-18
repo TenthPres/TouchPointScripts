@@ -67,7 +67,32 @@ DemographicCodes = {
     "Married": "Married",
 }
 DemographicsEvPrefix = "Demog"   # each ticked option is a Bit extra value named "<prefix>:<code>"
-# "Welcome Source" (prefix "Source"), and its text companion "Welcome Source Other", are filled by the kiosk form.
+
+# "Welcome Source" (checkbox list, prefix "Source") and its text companion "Welcome Source Other".
+SourceCodes = {
+    "Friend or Family": "Friend-Family",
+    "Social Media": "Social Media",
+    "Walk/Drive By": "Neighborhood",
+    "Google/Web Search": "Web Search",
+    "AI Chat/Assistant": "AI",
+    "Radio/Print": "Radio-Print",
+    "Other": "Other",
+}
+SourceEvPrefix = "Source"
+SourceOtherEvName = "Welcome Source Other"
+
+# Question ids on the OnlineReg/501 form.  Registration answers reach the OnEnroll script keyed by these ids
+# (multi-select answers: every key that starts with the id).
+QuestionSource = "72af01d4-c6c5-4415-aeb1-a6079655414c"        # How did you hear about Tenth?
+QuestionMessage = "2bb46ac2-af9a-4e65-9764-5845b0314c54"       # Questions, Comments, or Prayer Requests
+QuestionMessageType = "08dd8d31-b343-4bd3-a49e-ecad59084236"   # Question / Comment / Prayer Request / Facility Issue
+QuestionVolunteer = "2e7eb28a-44f7-418a-9285-9455cad7cac5"     # Your first and last name (volunteer, hidden section)
+QuestionDemographics = "84215089-0ee9-4f23-b044-a3e4ae4d323a"  # demographics checkboxes (hidden section)
+QuestionNotes = "ab47eabb-7133-4686-bd66-5173faafc1cb"         # Notes from Interaction (hidden section)
+
+# The keyworded Note written for each card.  0 = no keyword yet.
+NoteKeywordId = 0
+NoteOwnerPeopleId = 22029
 
 model.Transactional = True
 
@@ -158,7 +183,7 @@ def GetScheduledVolunteers():
             WHERE tsmv.IsActive = 1
               AND m.OrganizationId = {0}
               AND tsm.MeetingDateTime >= DATEADD(day, -6, CAST(GETDATE() AS DATE))
-              AND tsm.MeetingDateTime < GETDATE()
+              AND tsm.MeetingDateTime < DATEADD(day, 1, CAST(GETDATE() AS DATE))
             UNION
             SELECT om.PeopleId FROM OrganizationMembers om WHERE om.OrganizationId = {1}
         )
@@ -448,9 +473,98 @@ def RunTuesdayMorning():
     print("Sent {} welcome emails.".format(sentCount))
 
 
+# ==================== On enroll: runs when a card is submitted on OnlineReg/501 ====================
+
+def AnswerValues(guid):
+    """Every answer given to a multi-select question (keys that start with its id)."""
+    values = []
+    for key in model.Data.Keys():
+        if key.startswith(guid):
+            v = model.Data.GetValue(key)
+            if v is not None and str(v).strip() != "":
+                values.append(str(v).strip())
+    return values
+
+
+def RunOnEnroll():
+    peopleId = int(model.Data.PeopleId)
+    person = model.GetPerson(peopleId)
+
+    volunteerTyped = str(model.Data[QuestionVolunteer] or "").strip()
+    notes = str(model.Data[QuestionNotes] or "").strip()
+    message = str(model.Data[QuestionMessage] or "").strip()
+    messageType = str(model.Data[QuestionMessageType] or "").strip()
+    sources = AnswerValues(QuestionSource)
+    demoLabels = [d for d in AnswerValues(QuestionDemographics) if d in DemographicCodes]
+
+    # Family extra values: Source and Demographics checkbox lists, and the free text from "Other".
+    other = []
+    for s in sources:
+        if s in SourceCodes:
+            model.AddExtraValueBoolFamily(peopleId, "{}:{}".format(SourceEvPrefix, SourceCodes[s]), True)
+        else:
+            other.append(s)
+    if other:
+        model.AddExtraValueBoolFamily(peopleId, "{}:{}".format(SourceEvPrefix, SourceCodes["Other"]), True)
+        model.AddExtraValueTextFamily(peopleId, SourceOtherEvName, "; ".join(other))
+    for label in demoLabels:
+        model.AddExtraValueBoolFamily(peopleId, "{}:{}".format(DemographicsEvPrefix, DemographicCodes[label]), True)
+
+    # The volunteer who typed the card: match their name to the roster so the Tuesday email can come from them.
+    volunteerId = MatchVolunteerName(volunteerTyped, GetScheduledVolunteers()) if volunteerTyped else None
+
+    if volunteerId is not None:
+        state = LoadState()
+        byVol = state["marks"].setdefault(str(person.FamilyId), {})
+        existing = byVol.get(str(volunteerId), {})
+        byVol[str(volunteerId)] = {
+            "talked": True,
+            "fromMe": existing.get("fromMe", True),   # entering the card implies they met the visitor
+            "message": existing.get("message", ""),
+            "demo": sorted(set(existing.get("demo", [])) | set(demoLabels)),
+        }
+        SaveState(state)
+
+    # One note per card, so everything said stays with the visitor.
+    lines = []
+    if volunteerTyped:
+        lines.append("Volunteer: {}{}".format(volunteerTyped, "" if volunteerId is not None else " (not matched to the schedule)"))
+    if demoLabels:
+        lines.append("Demographics: {}".format(", ".join(demoLabels)))
+    if sources:
+        lines.append("Heard about Tenth: {}".format(", ".join(sources)))
+    if notes:
+        lines.append("Notes: {}".format(notes))
+    if message:
+        lines.append("{}: {}".format(messageType or "Message", message))
+    if lines:
+        model.CreateTaskNote(NoteOwnerPeopleId, peopleId, None, None, True, None, "\n".join(lines), None,
+                             [NoteKeywordId] if NoteKeywordId else None, False)
+
+
 # ==================== Routing ====================
 
-if Data.welcomeCardCaller == "MondayNoon":
+def EnrollingOrgId():
+    # the on-enroll hook supplies the org id (the placard script reads it as InvolvementId)
+    for name in ("OrganizationId", "InvolvementId"):
+        v = model.Data[name]
+        if v not in (None, ""):
+            try:
+                return int(v)
+            except (ValueError, TypeError):
+                pass
+    return 0
+
+
+if EnrollingOrgId() == RegistrationOrgId and model.Data.PeopleId not in (None, ""):
+    try:
+        RunOnEnroll()
+    except Exception as e:
+        # never lose a registration over this; tell the admin instead
+        model.Email("PeopleId = 12255", QueuedByPeopleId, AdminFromAddress, AdminFromName,
+                    "Welcome Card On-Enroll Exception", str(e))
+
+elif Data.welcomeCardCaller == "MondayNoon":
     RunMondayNoon()
 
 elif Data.welcomeCardCaller == "TuesdayMorning":
