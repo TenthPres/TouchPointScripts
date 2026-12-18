@@ -56,7 +56,7 @@ Links = {
 CollegeClassOrgId = 391
 CollegeClassUrl = "https://www.tenth.org/abs/logos-life-seeing-the-world-through-the-word/"
 OrgActiveStatusId = 30
-# Links to tenth.org in the message that is actually sent get these UTM tags (utm_campaign is wf-yy-mm-dd, the
+# Links to tenth.org in the message that is actually sent get these UTM tags (utm_campaign is wf-yyyy-mm-dd, the
 # send date), whether the message came from the template or from a volunteer's edit.
 UtmSource = "welcome"
 SmallGroupsFirst = ["20s/30s", "Men", "Women"]
@@ -308,7 +308,7 @@ def DecodeBody(b64):
 
 def TagLinks(html, sendDate):
     """Add utm_source and utm_campaign to every tenth.org link in the message (existing UTM links are left alone)."""
-    campaign = "wf-" + sendDate.strftime("%y-%m-%d")
+    campaign = "wf-" + sendDate.strftime("%Y-%m-%d")
 
     def fix(mt):
         quote, url = mt.group(1), mt.group(2).replace("&amp;", "&")
