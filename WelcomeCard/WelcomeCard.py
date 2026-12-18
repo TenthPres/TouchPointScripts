@@ -102,7 +102,7 @@ NoteKeywordCodesByType = {
 # A card marked "Facility Issue" is emailed straight away to facilities@tenth.org (from welcome@tenth.org) and is
 # left out of the volunteer/welcome follow-up.  Email goes to people records, not bare addresses, so this is a
 # TouchPoint search for whoever holds that address, e.g. "PeopleId = 12345".  Empty = nothing is sent.
-FacilitiesRecipientQuery = ""
+FacilitiesRecipientQuery = "PeopleId = 37964"
 FacilitiesFromName = "Tenth Welcome Card"
 
 # Names of the questions to create on the "Welcome" keyword.  Answers are stored in the ones that exist.
