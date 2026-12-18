@@ -93,6 +93,19 @@ QuestionNotes = "ab47eabb-7133-4686-bd66-5173faafc1cb"         # Notes from Inte
 # The keyworded Note written for each card; the keyword is looked up by its code.
 NoteKeywordCode = "Welcome"
 NoteOwnerPeopleId = 22029
+# Extra keyword codes added by the visitor's answer to "Is this a Question, Comment, or Prayer Request?".
+# Codes that don't exist yet are skipped.
+NoteKeywordCodesByType = {
+    "Prayer Request": "Prayer Request",
+    "Facility Issue": "Facility Issue",
+}
+# Names of the questions to create on the "Welcome" keyword.  Answers are stored in the ones that exist.
+# Checkbox options should be named exactly like the form's labels.
+QNameVolunteer = "Volunteer"                  # single-line text
+QNameDemographics = "Demographics"            # checkboxes, same labels as the form
+QNameSource = "Heard About Tenth"             # checkboxes, same labels as the form
+QNameNotes = "Interaction Notes"              # multi-line text
+QNameMessageType = "Message Type"             # dropdown: Question, Comment, Prayer Request, Facility Issue
 
 # Safety switch: while False, the scheduled Monday and Tuesday runs only report what they would send.
 EmailsEnabled = False
@@ -536,22 +549,79 @@ def RunOnEnroll():
         }
         SaveState(state)
 
-    # One note per card, so everything said stays with the visitor.
-    lines = []
-    if volunteerTyped:
-        lines.append("Volunteer: {}{}".format(volunteerTyped, "" if volunteerId is not None else " (not matched to the schedule)"))
-    if demoLabels:
-        lines.append("Demographics: {}".format(", ".join(demoLabels)))
-    if sources:
-        lines.append("Heard about Tenth: {}".format(", ".join(sources)))
-    if notes:
-        lines.append("Notes: {}".format(notes))
-    if message:
-        lines.append("{}: {}".format(messageType or "Message", message))
-    if lines:
-        keywordIds = [r.KeywordId for r in q.QuerySql("SELECT KeywordId FROM Keyword WHERE Code = '{}'".format(NoteKeywordCode))]
-        model.CreateTaskNote(NoteOwnerPeopleId, peopleId, None, None, True, None, "\n".join(lines), None,
-                             keywordIds if keywordIds else None, False)
+    # One note per card.  The note text is only what the visitor wrote (question, comment, prayer request...);
+    # everything else is stored as the keyword's questions.  The visitor's message type decides which extra
+    # keywords (e.g. Prayer Request) the note also gets.
+    keywordCodes = [NoteKeywordCode]
+    if messageType in NoteKeywordCodesByType:
+        keywordCodes.append(NoteKeywordCodesByType[messageType])
+    keywordIds = KeywordIdsForCodes(keywordCodes)
+    noteId = model.CreateTaskNote(NoteOwnerPeopleId, peopleId, None, None, True, None, message or None, None,
+                                  keywordIds if keywordIds else None, False)
+
+    volunteerText = volunteerTyped
+    if volunteerTyped and volunteerId is None:
+        volunteerText = "{} (not matched to the schedule)".format(volunteerTyped)
+    StoreNoteAnswers(noteId, {
+        QNameVolunteer: volunteerText,
+        QNameDemographics: demoLabels,
+        QNameSource: sources,
+        QNameNotes: notes,
+        QNameMessageType: messageType,
+    })
+
+
+def KeywordIdsForCodes(codes):
+    ids = []
+    for code in codes:
+        for r in q.QuerySql("SELECT KeywordId FROM Keyword WHERE Code = '{}'".format(sqlq(code))):
+            ids.append(r.KeywordId)
+    return ids
+
+
+def sqlq(s):
+    return str(s).replace("'", "''")
+
+
+def StoreNoteAnswers(noteId, answers):
+    """Write answers to the questions defined on the note's keywords.  `answers` maps a question name to a string,
+    or to a list of selected options for a checkbox question.  Questions that don't exist are skipped, so the
+    questions can be added to the keyword at any time.  (Python has no call for this, hence the SQL.)"""
+    if not noteId:
+        return
+    lookup = dict((k.lower(), v) for k, v in answers.items())
+    questions = q.QuerySql("""
+        SELECT kev.KeywordExtraValueId, kev.Name, kev.DataType
+        FROM KeywordExtraValue kev
+        JOIN TaskNoteKeyword tnk ON tnk.KeywordId = kev.KeywordId
+        WHERE tnk.TaskNoteId = {}""".format(noteId))
+    for qu in list(questions):
+        key = (qu.Name or "").strip().lower()
+        if key not in lookup:
+            continue
+        answer = lookup[key]
+        if qu.DataType in (3, 4):                       # single-line / multi-line text
+            if not str(answer or "").strip():
+                continue
+            model.ExecuteSql("""INSERT INTO TaskNoteExtraValue (KeywordExtraValueId, TaskNoteId, ModifiedBy, ModifiedDate, DataType, Response)
+                VALUES ({}, {}, {}, GETDATE(), {}, '{}')""".format(qu.KeywordExtraValueId, noteId, NoteOwnerPeopleId, qu.DataType, sqlq(answer)))
+        elif qu.DataType == 5:                          # dropdown: the response is the option id
+            for o in q.QuerySql("SELECT KeywordExtraValueOptionId, Name FROM KeywordExtraValueOption WHERE KeywordExtraValueId = {}".format(qu.KeywordExtraValueId)):
+                if (o.Name or "").strip().lower() == str(answer or "").strip().lower():
+                    model.ExecuteSql("""INSERT INTO TaskNoteExtraValue (KeywordExtraValueId, TaskNoteId, ModifiedBy, ModifiedDate, DataType, Response)
+                        VALUES ({}, {}, {}, GETDATE(), 5, '{}')""".format(qu.KeywordExtraValueId, noteId, NoteOwnerPeopleId, o.KeywordExtraValueOptionId))
+                    break
+        elif qu.DataType == 7:                          # checkboxes: one row per option, True/False
+            chosen = [str(a).strip().lower() for a in answer]
+            if not chosen:
+                continue
+            model.ExecuteSql("""INSERT INTO TaskNoteExtraValue (KeywordExtraValueId, TaskNoteId, ModifiedBy, ModifiedDate, DataType, Response)
+                VALUES ({}, {}, {}, GETDATE(), 7, NULL)""".format(qu.KeywordExtraValueId, noteId, NoteOwnerPeopleId))
+            tnevId = q.QuerySqlInt("SELECT MAX(TaskNoteExtraValueId) FROM TaskNoteExtraValue WHERE TaskNoteId = {} AND KeywordExtraValueId = {}".format(noteId, qu.KeywordExtraValueId))
+            for o in q.QuerySql("SELECT KeywordExtraValueOptionId, Name FROM KeywordExtraValueOption WHERE KeywordExtraValueId = {}".format(qu.KeywordExtraValueId)):
+                on = (o.Name or "").strip().lower() in chosen
+                model.ExecuteSql("INSERT INTO TaskNoteExtraValueOption (TaskNoteExtraValueId, KeywordExtraValueOptionId, Response) VALUES ({}, {}, '{}')".format(
+                    tnevId, o.KeywordExtraValueOptionId, "True" if on else "False"))
 
 
 # ==================== Routing ====================
