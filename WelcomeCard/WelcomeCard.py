@@ -48,10 +48,26 @@ InviteClass = {
 }
 IntroOrgId = 0                   # if set, visitors who attended this org in the last 7 days are skipped on Tuesday
 
+# Volunteer-page labels (same wording as the kiosk form) -> code stored in the "Demographics" Family extra value
+# (checkbox list, prefix "Demog").  Order is display order.
 Demographics = [
     "Children (Preschool-aged)", "Children (Elementary-aged)", "Youth (Grades 6-12)", "College",
     "20s/30s", "40s/50s", "60+", "Men", "Women", "Married",
 ]
+DemographicCodes = {
+    "Children (Preschool-aged)": "Preschool",
+    "Children (Elementary-aged)": "Elementary",
+    "Youth (Grades 6-12)": "Youth",
+    "College": "College",
+    "20s/30s": "20s30s",
+    "40s/50s": "40s50s",
+    "60+": "60+",
+    "Men": "Men",
+    "Women": "Women",
+    "Married": "Married",
+}
+DemographicsEvPrefix = "Demog"   # each ticked option is a Bit extra value named "<prefix>:<code>"
+# "Welcome Source" (prefix "Source"), and its text companion "Welcome Source Other", are filled by the kiosk form.
 
 model.Transactional = True
 
@@ -276,7 +292,9 @@ function post(fam, el) {
   var st = el.querySelector('.st'); st.textContent = 'Saving...';
   fetch(D.action + '?v=save', {method: 'POST', body: body})
     .then(function (r) { return r.text(); })
-    .then(function (t) { st.textContent = t.indexOf('OK') === 0 ? 'Saved' : 'Not saved - try reloading'; });
+    .then(function (t) {
+      st.textContent = t === 'OK' ? 'Saved' : t.indexOf('OK') === 0 ? 'Saved, but demographics were not recorded' : 'Not saved - try reloading';
+    });
 }
 function build(fam) {
   var m = D.mine[fam.id] = D.mine[fam.id] || {};
@@ -319,6 +337,17 @@ D.families.forEach(function (f) { list.appendChild(build(f)); });
 </script></div></body></html>""")
 
 
+def StoreDemographics(fam, labels):
+    """Tick the volunteer's demographics on the family's "Demographics" checkbox-list extra value.  Only ever
+    adds: values entered through the kiosk form, or by other volunteers, are left alone."""
+    setBit = getattr(model, "AddExtraValueBoolFamily", None)
+    if setBit is None:
+        raise Exception("model.AddExtraValueBoolFamily is not available in this TouchPoint build")
+    anyone = fam["people"][0]["peopleId"]
+    for label in labels:
+        setBit(anyone, "{}:{}".format(DemographicsEvPrefix, DemographicCodes[label]), True)
+
+
 def SaveMark(state, volunteerId):
     famId = str(Data.familyId)
     pending = GetPendingVisitors(state)
@@ -337,6 +366,13 @@ def SaveMark(state, volunteerId):
     byVol = state["marks"].setdefault(famId, {})
     byVol[str(volunteerId)] = mark
     SaveState(state)
+
+    # The mark itself is saved either way; a failed extra value write is reported, not fatal.
+    try:
+        StoreDemographics(pending[famId], demo)
+    except Exception as e:
+        print("OK (demographics not stored: {})".format(e))
+        return
     print("OK")
 
 
