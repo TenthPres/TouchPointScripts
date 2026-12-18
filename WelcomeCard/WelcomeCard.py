@@ -41,14 +41,19 @@ PageUrl = "https://my.tenth.org/PyScript/WelcomeCard"
 DefaultPreacherPeopleId = 0
 
 # The class the visitor is invited to.  Normally Intro to Tenth; set to JX (or both) for special weeks.
+# The date and page of the next one come from the website (SiteInfo below); these are the fallbacks if that
+# lookup fails, and an empty "when" makes the email leave the date out.
 InviteClass = {
     "name": "Intro to Tenth",
-    "when": "TBD",       # e.g. "Sunday, January 4 at 11:45am in the Chapel"
+    "when": "",
     "url": "https://www.tenth.org/intro",
 }
+IntroInvolvementId = 508         # "Intro to Tenth Lunch"; its next meeting is looked up on the website
+# The website answers, for an involvement id (its next meeting) or a meeting id, with the page address and start time.
+TouchpointApiUrl = "https://www.tenth.org/touchpointApi.php"
 # Where the welcome email's links point (mostly the website, not TouchPoint).  The college class is read from its
 # TouchPoint involvement: its current name is used, and it is left out while the involvement isn't active.  The
-# website page for it is below; update that address if the class is renamed.
+# website page for it comes from the website's own lookup (CollegeClassUrl is the fallback).
 Links = {
     "smallGroups": {"url": "https://www.tenth.org/smallgroups"},
     "playgroup": {"url": "https://www.tenth.org/playgroup"},
@@ -324,6 +329,42 @@ def TagLinks(html, sendDate):
     return re.sub(r"(?i)href\s*=\s*([\"'])(.*?)\1", fix, html)
 
 
+_siteCache = {}
+
+
+def FormatWhen(iso):
+    """'2027-02-28T12:30:00-05:00' -> 'Sunday, February 28 at 12:30pm' (the time is already church-local)."""
+    dt = datetime.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S")
+    hour = dt.hour % 12 or 12
+    t = str(hour) + (":%02d" % dt.minute if dt.minute else "") + ("am" if dt.hour < 12 else "pm")
+    return dt.strftime("%A, %B ") + str(dt.day) + " at " + t
+
+
+def SiteInfo(involvementId=None, meetingId=None):
+    """What the website knows about an involvement (its next meeting) or a meeting: {"url", "title", "when"}.
+    Missing keys mean the website had nothing, or couldn't be reached; callers use their own fallback."""
+    key = ("i", involvementId) if involvementId else ("m", meetingId)
+    if key in _siteCache:
+        return _siteCache[key]
+    result = {}
+    try:
+        query = "InvolvementId={}".format(int(involvementId)) if involvementId else "meetingID={}".format(int(meetingId))
+        d = json.loads(model.RestGet(TouchpointApiUrl + "?" + query, {}))
+        meeting = d.get("meeting")
+        if meeting:
+            result["url"] = meeting.get("canonical_url")
+            result["title"] = meeting.get("title")
+            if meeting.get("start_datetime"):
+                result["when"] = FormatWhen(meeting["start_datetime"])
+        elif d.get("canonical_url"):
+            result["url"] = d["canonical_url"]
+            result["title"] = (d.get("involvement") or {}).get("title")
+    except Exception:
+        pass
+    _siteCache[key] = result
+    return result
+
+
 def TemplateData(fam, demoLabels, talked, senderName):
     demo = model.DynamicData()
     for label, key in DemoTemplateKeys.items():
@@ -342,15 +383,16 @@ def TemplateData(fam, demoLabels, talked, senderName):
             CollegeClassOrgId, OrgActiveStatusId)))
         if rows and CollegeClassUrl:
             item = model.DynamicData()
-            item.url = CollegeClassUrl
+            item.url = SiteInfo(involvementId=CollegeClassOrgId).get("url") or CollegeClassUrl
             item.name = rows[0].OrganizationName
             links.college = item
     sender = model.DynamicData()
     sender.name = senderName
     intro = model.DynamicData()
+    introInfo = SiteInfo(involvementId=IntroInvolvementId)
     intro.name = InviteClass["name"]
-    intro.url = InviteClass["url"]
-    intro.when = InviteClass["when"]
+    intro.url = introInfo.get("url") or InviteClass["url"]
+    intro.when = introInfo.get("when") or InviteClass["when"]
     data = model.DynamicData()
     data.greeting = ", ".join(p["first"] for p in fam["people"])
     data.talked = bool(talked)
