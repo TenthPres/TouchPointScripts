@@ -340,12 +340,10 @@ D.families.forEach(function (f) { list.appendChild(build(f)); });
 def StoreDemographics(fam, labels):
     """Tick the volunteer's demographics on the family's "Demographics" checkbox-list extra value.  Only ever
     adds: values entered through the kiosk form, or by other volunteers, are left alone."""
-    setBit = getattr(model, "AddExtraValueBoolFamily", None)
-    if setBit is None:
-        raise Exception("model.AddExtraValueBoolFamily is not available in this TouchPoint build")
+    # AddExtraValueBoolFamily(query, name, bool) applies to the family of whoever the query returns.
     anyone = fam["people"][0]["peopleId"]
     for label in labels:
-        setBit(anyone, "{}:{}".format(DemographicsEvPrefix, DemographicCodes[label]), True)
+        model.AddExtraValueBoolFamily(anyone, "{}:{}".format(DemographicsEvPrefix, DemographicCodes[label]), True)
 
 
 def SaveMark(state, volunteerId):
