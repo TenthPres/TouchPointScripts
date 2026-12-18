@@ -106,7 +106,6 @@ FacilitiesFromName = "Tenth Welcome Card"
 
 # Names of the questions to create on the "Welcome" keyword.  Answers are stored in the ones that exist.
 # Checkbox options should be named exactly like the form's labels.
-QNameVolunteer = "Volunteer"                  # single-line text
 QNameDemographics = "Demographics"            # checkboxes, same labels as the form
 QNameSource = "Heard About Tenth"             # checkboxes, same labels as the form
 QNameSourceOther = "Heard About Tenth: Other" # single-line text; anything entered besides the listed options
@@ -554,21 +553,23 @@ def RunOnEnroll():
     if messageType in NoteKeywordCodesByType:
         keywordCodes.append(NoteKeywordCodesByType[messageType])
     keywordIds = KeywordIdsForCodes(keywordCodes)
-    noteId = model.CreateTaskNote(NoteOwnerPeopleId, peopleId, None, None, True, None, message or None, None,
+    # the volunteer who entered the card (if matched to the roster) owns the note; otherwise the default owner
+    noteOwnerId = volunteerId if volunteerId is not None else NoteOwnerPeopleId
+    noteId = model.CreateTaskNote(noteOwnerId, peopleId, None, None, True, None, message or None, None,
                                   keywordIds if keywordIds else None, False)
 
     if messageType == "Facility Issue":
         HandleFacilityIssue(person, message, volunteerTyped, notes)
 
-    volunteerText = volunteerTyped
+    noteText = notes
     if volunteerTyped and volunteerId is None:
-        volunteerText = "{} (not matched to the schedule)".format(volunteerTyped)
+        # no one on the roster matched, so there is no owner to set; keep what was typed with the notes
+        noteText = "{}\nCard entered by: {} (not matched to the schedule)".format(notes, volunteerTyped).strip()
     answers = {
-        QNameVolunteer: volunteerText,
         QNameDemographics: demoLabels,
         QNameSource: [s for s in sources if s in SourceCodes],
         QNameSourceOther: "; ".join(other),
-        QNameNotes: notes,
+        QNameNotes: noteText,
         QNameMessageType: messageType,
         QNameShare: ShareOptionsByAnswer.get(shareAnswer, []),
     }
