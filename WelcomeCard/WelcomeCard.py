@@ -475,6 +475,31 @@ def FamilyDemographics(familyIds):
     return dict((f, [l for l in Demographics if l in labels]) for f, labels in found.items())
 
 
+def FamilyNoteId(fam):
+    """The newest Welcome note written for anyone on this card, or None."""
+    ids = ",".join(str(int(p["peopleId"])) for p in fam["people"])
+    kws = KeywordIdsForCodes([NoteKeywordCode])
+    if not kws:
+        return None
+    rows = list(q.QuerySql("""
+        SELECT TOP 1 tn.TaskNoteId FROM TaskNote tn
+        JOIN TaskNoteKeyword k ON k.TaskNoteId = tn.TaskNoteId
+        WHERE tn.AboutPersonId IN ({0}) AND k.KeywordId IN ({1})
+        ORDER BY tn.CreatedDate DESC
+    """.format(ids, ",".join(str(int(k)) for k in kws))))
+    return rows[0].TaskNoteId if rows else None
+
+
+def NoteInteractionText(noteId):
+    try:
+        for qu in model.GetExtraQuestions(noteId):
+            if (qu.name or "").strip().lower() == QNameNotes.lower():
+                return qu.response or ""
+    except Exception:
+        pass
+    return ""
+
+
 def VolunteerNames(peopleIds):
     if not peopleIds:
         return {}
@@ -507,6 +532,17 @@ def RenderVolunteerPage(state, volunteerId):
     for famId in set(recorded.keys()) & set(f for f in families.keys()):
         m = mine.setdefault(famId, {})
         m["demo"] = [l for l in Demographics if l in set(m.get("demo", [])) | set(recorded[famId])]
+
+    # The note's "Interaction Notes" (from the card, or saved earlier here) starts the notes box.
+    for fam in families.values():
+        fid = str(fam["familyId"])
+        m = mine.setdefault(fid, {})
+        if "notes" not in m:
+            try:
+                nid = FamilyNoteId(fam)
+                m["notes"] = NoteInteractionText(nid) if nid else ""
+            except Exception:
+                m["notes"] = ""
 
     page_data = {
         "action": "/PyScriptForm/{}".format(model.ScriptName),
@@ -551,13 +587,13 @@ function post(fam, el) {
   var body = new URLSearchParams({familyId: fam.id,
     talked: m.talked ? '1' : '0', fromMe: m.fromMe ? '1' : '0',
     edited: m.edited ? '1' : '0', body: m.edited ? btoa(unescape(encodeURIComponent(m.body || ''))) : '',
-    demo: (m.demo || []).join('|')});
+    demo: (m.demo || []).join('|'), notes: m.notes || ''});
   var st = el.querySelector('.st'); st.textContent = 'Saving...';
   fetch(D.action + '?v=save', {method: 'POST', body: body})
     .then(function (r) { return r.text(); })
     .then(function (t) {
       t = t.trim();
-      st.textContent = t === 'OK' ? 'Saved' : t.indexOf('OK') === 0 ? 'Saved, but demographics were not recorded' : 'Not saved - try reloading';
+      st.textContent = t === 'OK' ? 'Saved' : t.indexOf('OK') === 0 ? 'Saved, but part of it was not recorded' : 'Not saved - try reloading';
     });
 }
 function loadEditor(cb) {
@@ -646,6 +682,13 @@ function build(fam) {
     l.appendChild(c); l.appendChild(document.createTextNode(' ' + name)); grid.appendChild(l);
   });
   more.appendChild(demo);
+  var nq = document.createElement('div'); nq.className = 'q'; nq.textContent = 'Notes from the interaction';
+  var ta = document.createElement('textarea'); ta.rows = 3; ta.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:10px';
+  ta.value = m.notes || '';
+  var nt = null;
+  ta.oninput = function () { m.notes = ta.value; clearTimeout(nt); nt = setTimeout(function () { post(fam, d); }, 800); };
+  ta.onblur = function () { clearTimeout(nt); post(fam, d); };
+  more.appendChild(nq); more.appendChild(ta);
   fc.onchange = function () { m.fromMe = fc.checked; changed(); };
   fm.appendChild(fc); fm.appendChild(document.createTextNode(' Send the welcome email from me'));
   more.appendChild(fm);
@@ -713,16 +756,26 @@ def SaveMark(state, volunteerId):
     if edited:
         mark["editedAt"] = existing.get("editedAt") if existing.get("body") == body and existing.get("editedAt") \
             else datetime.now().isoformat()
+    notes = (Data.notes or "")[:4000]
+    mark["notes"] = notes
     byVol[str(volunteerId)] = mark
     SaveState(state)
+
+    problems = []
+    # Interaction notes also go on the family's Welcome note, where the card's own notes live.
+    try:
+        nid = FamilyNoteId(pending[famId])
+        if nid and notes != NoteInteractionText(nid):
+            StoreNoteAnswers(nid, {QNameNotes: notes})
+    except Exception as e:
+        problems.append("notes kept here, not on the note: {}".format(e))
 
     # The mark itself is saved either way; a failed extra value write is reported, not fatal.
     try:
         StoreDemographics(pending[famId], demo)
     except Exception as e:
-        print("OK (demographics not stored: {})".format(e))
-        return
-    print("OK")
+        problems.append("demographics not stored: {}".format(e))
+    print("OK ({})".format("; ".join(problems)) if problems else "OK")
 
 
 def PreviewMessage(state, volunteerId):
