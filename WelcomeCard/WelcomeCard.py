@@ -55,7 +55,6 @@ TouchpointApiUrl = "https://www.tenth.org/touchpointApi.php"
 # involvement: the website's lookup gives its current name and page (TouchPoint's name and CollegeClassUrl are the
 # fallbacks), and it is left out while the involvement isn't active.
 Links = {
-    "smallGroups": {"url": "https://www.tenth.org/smallgroups"},
     "playgroup": {"url": "https://www.tenth.org/playgroup"},
 }
 CollegeClassOrgId = 391
@@ -64,7 +63,6 @@ OrgActiveStatusId = 30
 # Links to tenth.org in the message that is actually sent get these UTM tags (utm_campaign is wf-yyyy-mm-dd, the
 # send date), whether the message came from the template or from a volunteer's edit.
 UtmSource = "welcome"
-SmallGroupsFirst = ["20s/30s", "Men", "Women"]
 IntroOrgId = 0                   # if set, visitors who attended this org in the last 7 days are skipped on Tuesday
 
 # The welcome email is an Email Template (Admin > Email Templates) written in Handlebars; the script renders it
@@ -73,8 +71,7 @@ IntroOrgId = 0                   # if set, visitors who attended this org in the
 #   sender.name   whoever the email is from          intro.name / intro.url / intro.when   (InviteClass above)
 #   demo.<Key>    true for each demographic ticked (keys in DemoTemplateKeys)
 #   demo.Kids     true if Preschool, Elementary or Youth is ticked
-#   smallGroupsFirst   true for 20s/30s, Men and Women, who hear about small groups before anything else
-#   links.smallGroups.url / links.playgroup.url / links.college.name,url   (Links below; college is absent when
+#   links.playgroup.url / links.college.name,url   (Links below; college is absent when
 #                 its involvement isn't active, i.e. the class isn't meeting)
 WelcomeTemplateName = "Welcome Card"
 WelcomeSubject = "Thanks for visiting Tenth!"
@@ -405,7 +402,6 @@ def TemplateData(fam, demoLabels, talked, senderName):
     data.sender = sender
     data.intro = intro
     data.links = links
-    data.smallGroupsFirst = any(l in demoLabels for l in SmallGroupsFirst)
     return data
 
 
