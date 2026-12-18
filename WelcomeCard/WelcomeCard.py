@@ -13,12 +13,11 @@
 #   Tuesday morning  TuesdayMorning: each pending visitor family gets a welcome email, "from" the volunteer who
 #                    opted in, otherwise from the preacher.
 #
-# Volunteers do not log in.  Each Monday email carries a personal token; the page accepts either that token or
-# a logged-in user.  State (marks, tokens, who has been emailed) lives in one JSON text content.
+# Volunteers log in to TouchPoint (script pages are staff-only; the email link returns them to the page after the
+# login screen).  State (marks, who has been emailed, answers waiting to be saved) lives in one JSON text content.
 
 import json
-import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 
 # ==================== Settings ====================
 
@@ -26,7 +25,6 @@ RegistrationOrgId = 501          # the Welcome Card registration
 SchedulerOrgId = 374             # sanctuary-area Scheduler involvement; those serving in the past week get the email
 AlwaysIncludedOrgId = 503        # members get the Monday email regardless of schedule
 LookbackDays = 14               # visitors enrolled within this window and not yet emailed are "pending"
-TokenDays = 10                   # volunteer links stop working after this many days
 
 StateFile = "WelcomeCardState.json"
 QueuedByPeopleId = 22029         # same sender-of-record the other scripts use
@@ -149,15 +147,12 @@ def today():
 def LoadState():
     raw = model.TextContent(StateFile) or "{}"
     state = json.loads(raw)
-    for k in ("marks", "tokens", "sent", "pending"):
+    for k in ("marks", "sent", "pending"):
         state.setdefault(k, {})
     return state
 
 
 def SaveState(state):
-    # drop expired tokens so the file doesn't grow forever
-    now = today().isoformat()
-    state["tokens"] = dict((t, v) for t, v in state["tokens"].items() if v.get("exp", "") >= now)
     model.WriteContentText(StateFile, json.dumps(state, indent=1))
 
 
@@ -245,20 +240,8 @@ def GetPreacherPeopleId():
     return DefaultPreacherPeopleId
 
 
-def NewToken(state, peopleId):
-    token = uuid.uuid4().hex
-    state["tokens"][token] = {"pid": peopleId, "exp": (today() + timedelta(days=TokenDays)).isoformat()}
-    return token
-
-
 def VolunteerForRequest(state):
-    """The volunteer making this request: a valid personal token, or a logged-in user.  None if neither."""
-    t = Data.t
-    if t:
-        entry = state["tokens"].get(t)
-        if entry and entry.get("exp", "") >= today().isoformat():
-            return entry["pid"]
-        return None
+    """The volunteer making this request: the logged-in user, or None."""
     if model.UserPeopleId > 0:
         return model.UserPeopleId
     return None
@@ -284,8 +267,7 @@ def RunMondayNoon():
         return
 
     for v in volunteers:
-        token = NewToken(state, v.PeopleId)
-        link = "{}?v=volmark&t={}".format(PageUrl, token)
+        link = "{}?v=volmark".format(PageUrl)
         body = (
             "<p>Hi {name},</p>"
             "<p>Thank you for serving this past Sunday! These new visitors filled out welcome cards:</p>"
@@ -313,7 +295,6 @@ def RenderVolunteerPage(state, volunteerId):
             mine[famId] = byVol[str(volunteerId)]
 
     page_data = {
-        "token": Data.t or "",
         "action": "/PyScriptForm/{}".format(model.ScriptName),
         "demographics": Demographics,
         "families": [
@@ -346,7 +327,7 @@ def RenderVolunteerPage(state, volunteerId):
 var D = """ + json_for_script(page_data) + """;
 function post(fam, el) {
   var m = D.mine[fam.id] || {};
-  var body = new URLSearchParams({t: D.token, familyId: fam.id,
+  var body = new URLSearchParams({familyId: fam.id,
     talked: m.talked ? '1' : '0', fromMe: m.fromMe ? '1' : '0',
     message: m.message || '', demo: (m.demo || []).join('|')});
   var st = el.querySelector('.st'); st.textContent = 'Saving...';
@@ -745,12 +726,12 @@ elif Data.v == "applyanswers":
         print("Please log in to TouchPoint first.")
 
 elif Data.v == "volmark" or Data.v == "save":
-    if model.UserPeopleId > 0 and not Data.t:
+    if model.UserPeopleId > 0:
         ApplyPendingAnswers()    # opportunistic: staff opening the volunteer page also clears the queue
     state = LoadState()
     volunteerId = VolunteerForRequest(state)
     if volunteerId is None:
-        print("This link has expired or is not valid. Please use the link in your most recent email.")
+        print("Please log in to TouchPoint, then use the link in your most recent email again.")
     elif Data.v == "save" and model.HttpMethod == "post":
         SaveMark(state, volunteerId)
     else:
