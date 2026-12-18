@@ -117,9 +117,9 @@ QNameMessageType = "Message Type"             # dropdown: Question, Comment, Pra
 QNameShare = "Share Prayer Request with"      # checkboxes on the Prayer Request keyword
 # The form's sharing answer -> the options ticked on the Prayer Request keyword's sharing question.
 ShareOptionsByAnswer = {
-    "Church leaders only": ["Elders", "Diaconate"],
-    "Church leaders and my groups": ["Elders", "Diaconate", "Small Group or Class"],
-    "The congregation": ["Members"],
+    "Church leaders only": ["Elders", "Diaconate", "Women's Committee"],
+    "Church leaders and my groups": ["Elders", "Diaconate", "Women's Committee", "Small Group or Class"],
+    "The congregation": ["Publicly"],
 }
 
 # Safety switch: while False, the scheduled Monday and Tuesday runs only report what they would send.
