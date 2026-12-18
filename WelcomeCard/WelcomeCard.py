@@ -16,7 +16,9 @@
 # Volunteers log in to TouchPoint (script pages are staff-only; the email link returns them to the page after the
 # login screen).  State (marks, who has been emailed, answers waiting to be saved) lives in one JSON text content.
 
+import base64
 import json
+import re
 from datetime import datetime
 
 # ==================== Settings ====================
@@ -45,6 +47,27 @@ InviteClass = {
     "url": "https://www.tenth.org/intro",
 }
 IntroOrgId = 0                   # if set, visitors who attended this org in the last 7 days are skipped on Tuesday
+
+# The welcome email is an Email Template (Admin > Email Templates) written in Handlebars; the script renders it
+# per visitor family.  Data available to the template:
+#   greeting   first names, e.g. "Anna, Ben"        talked   true if a volunteer marked that they talked to them
+#   sender.name   whoever the email is from          intro.name / intro.url / intro.when   (InviteClass above)
+#   demo.<Key>    true for each demographic ticked (keys in DemoTemplateKeys)
+#   events.<key>  the next event for a group (name, url, when); not populated yet
+WelcomeTemplateName = "Welcome Card"
+WelcomeSubject = "Thanks for visiting Tenth!"
+DemoTemplateKeys = {
+    "Children (Preschool-aged)": "Preschool",
+    "Children (Elementary-aged)": "Elementary",
+    "Youth (Grades 6-12)": "Youth",
+    "College": "College",
+    "20s/30s": "Age20s30s",
+    "40s/50s": "Age40s50s",
+    "60+": "Age60Plus",
+    "Men": "Men",
+    "Women": "Women",
+    "Married": "Married",
+}
 
 # Volunteer-page labels (same wording as the kiosk form) -> code stored in the "Demographics" Family extra value
 # (checkbox list, prefix "Demog").  Order is display order.
@@ -246,6 +269,70 @@ def VolunteerForRequest(state):
     return None
 
 
+# ==================== The welcome message (Handlebars email template) ====================
+
+def CleanHtml(h):
+    """A volunteer-edited message is HTML typed into the page; drop anything that could run script."""
+    h = h or ""
+    h = re.sub(r"(?is)<(script|iframe|object|embed|style)\b.*?</\1>", "", h)
+    h = re.sub(r"(?is)<(script|iframe|object|embed|style)\b[^>]*>", "", h)
+    h = re.sub(r"(?i)\son\w+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", h)
+    h = re.sub(r"(?i)javascript:", "", h)
+    return h[:20000]
+
+
+def DecodeBody(b64):
+    """The page sends the edited message base64-encoded: raw HTML in a form post is refused by ASP.NET."""
+    try:
+        return base64.b64decode(b64 or "").decode("utf-8")
+    except Exception:
+        return ""
+
+
+def EventsForDemographics(labels):
+    """TODO: the next event per demographic group, from a set of involvements.  Returns {key: {name,url,when}}."""
+    return {}
+
+
+def TemplateData(fam, demoLabels, talked, senderName):
+    demo = model.DynamicData()
+    for label, key in DemoTemplateKeys.items():
+        setattr(demo, key, label in demoLabels)
+    sender = model.DynamicData()
+    sender.name = senderName
+    intro = model.DynamicData()
+    intro.name = InviteClass["name"]
+    intro.url = InviteClass["url"]
+    intro.when = InviteClass["when"]
+    events = model.DynamicData()
+    for k, ev in EventsForDemographics(demoLabels).items():
+        e = model.DynamicData()
+        e.name = ev.get("name")
+        e.url = ev.get("url")
+        e.when = ev.get("when")
+        setattr(events, k, e)
+    data = model.DynamicData()
+    data.greeting = ", ".join(p["first"] for p in fam["people"])
+    data.talked = bool(talked)
+    data.demo = demo
+    data.sender = sender
+    data.intro = intro
+    data.events = events
+    return data
+
+
+def RenderWelcome(fam, demoLabels, talked, senderName):
+    """The welcome message body for one family, from the Handlebars email template."""
+    source = model.Content(WelcomeTemplateName)
+    html = model.RenderTemplate(source, TemplateData(fam, demoLabels, talked, senderName))
+    return re.sub(r"(?is)<title>.*?</title>", "", html).strip()
+
+
+def PersonName(peopleId):
+    p = model.GetPerson(peopleId) if peopleId else None
+    return p.Name if p is not None else ""
+
+
 # ==================== Monday noon: email the volunteers ====================
 
 def RunMondayNoon():
@@ -327,6 +414,11 @@ def RenderVolunteerPage(state, volunteerId):
             otherIds.update(ids)
     names = VolunteerNames(list(otherIds))
     others = dict((f, [names.get(i, "another volunteer") for i in ids]) for f, ids in others.items())
+    othersEdited = {}
+    for famId, byVol in state["marks"].items():
+        for v, mark in byVol.items():
+            if v != str(volunteerId) and mark.get("talked") and mark.get("edited"):
+                othersEdited.setdefault(famId, []).append(names.get(v, "another volunteer"))
     # Anything already recorded for the family (e.g. ticked on the card) starts out checked here too.
     for famId in set(recorded.keys()) & set(f for f in families.keys()):
         m = mine.setdefault(famId, {})
@@ -342,6 +434,7 @@ def RenderVolunteerPage(state, volunteerId):
         ],
         "mine": mine,
         "others": others,
+        "othersEdited": othersEdited,
     }
 
     print("""<!DOCTYPE html>
@@ -358,7 +451,9 @@ def RenderVolunteerPage(state, volunteerId):
  .demo .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 16px;margin-bottom:10px}
  .demo .grid label{font-weight:normal;margin:0}
  .others{color:#555;font-size:.9em;margin-top:2px}
- textarea{width:100%;min-height:80px;box-sizing:border-box}
+ .pv{border:1px solid #ccc;border-radius:4px;padding:10px;margin:4px 0;background:#fff;min-height:60px}
+ .pv.auto{background:#f1f1f1;color:#777;cursor:pointer}
+ .revert{margin-top:4px;border:1px solid #bbb;background:#fff;border-radius:4px;padding:3px 10px}
  .note{color:#777;font-size:.9em}
  .st{color:#2a7;font-size:.85em;margin-left:8px}
 </style></head><body><div class="wrap">
@@ -371,7 +466,8 @@ function post(fam, el) {
   var m = D.mine[fam.id] || {};
   var body = new URLSearchParams({familyId: fam.id,
     talked: m.talked ? '1' : '0', fromMe: m.fromMe ? '1' : '0',
-    message: m.message || '', demo: (m.demo || []).join('|')});
+    edited: m.edited ? '1' : '0', body: m.edited ? btoa(unescape(encodeURIComponent(m.body || ''))) : '',
+    demo: (m.demo || []).join('|')});
   var st = el.querySelector('.st'); st.textContent = 'Saving...';
   fetch(D.action + '?v=save', {method: 'POST', body: body})
     .then(function (r) { return r.text(); })
@@ -394,6 +490,12 @@ function build(fam) {
     o.textContent = 'Also spoken with by ' + oth.join(', ');
     d.appendChild(o);
   }
+  var oe = D.othersEdited[fam.id];
+  if (oe && oe.length) {
+    var o2 = document.createElement('div'); o2.className = 'others';
+    o2.textContent = oe.join(', ') + ' edited the message. Whoever edits it last sends it.';
+    d.appendChild(o2);
+  }
   if (fam.combined) {
     var n = document.createElement('div'); n.className = 'note';
     n.textContent = 'This card may list more than one person.'; d.appendChild(n);
@@ -404,24 +506,66 @@ function build(fam) {
   dq.textContent = "Which do you reasonably think apply to this family? If unsure, don't check.";
   demo.appendChild(dq);
   var grid = document.createElement('div'); grid.className = 'grid'; demo.appendChild(grid);
+  var pv = document.createElement('div'); pv.className = 'pv';
+  var revert = document.createElement('button'); revert.type = 'button'; revert.className = 'revert';
+  revert.textContent = 'Revert to the automatic message';
+  var fm = document.createElement('label'); var fc = document.createElement('input'); fc.type = 'checkbox';
+  fc.checked = !!m.fromMe;
+
+  function refresh() {
+    if (m.edited) return;
+    var body = new URLSearchParams({familyId: fam.id, talked: m.talked ? '1' : '0',
+      fromMe: m.fromMe ? '1' : '0', demo: (m.demo || []).join('|')});
+    fetch(D.action + '?v=preview', {method: 'POST', body: body})
+      .then(function (r) { return r.text(); })
+      .then(function (t) { if (!m.edited) pv.innerHTML = t; });
+  }
+  function showMode() {
+    pv.className = 'pv' + (m.edited ? '' : ' auto');
+    pv.contentEditable = m.edited ? 'true' : 'false';
+    revert.style.display = m.edited ? '' : 'none';
+    fc.disabled = !!m.edited;
+    if (m.edited) { fc.checked = true; m.fromMe = true; }
+  }
+  function changed() { refresh(); post(fam, d); }
+
   D.demographics.forEach(function (name) {
     var l = document.createElement('label'); var c = document.createElement('input'); c.type = 'checkbox';
     c.checked = (m.demo || []).indexOf(name) >= 0;
     c.onchange = function () {
       m.demo = D.demographics.filter(function (x, i) { return grid.querySelectorAll('input')[i].checked; });
-      post(fam, d);
+      changed();
     };
     l.appendChild(c); l.appendChild(document.createTextNode(' ' + name)); grid.appendChild(l);
   });
   more.appendChild(demo);
-  var fm = document.createElement('label'); var fc = document.createElement('input'); fc.type = 'checkbox';
-  fc.checked = !!m.fromMe; fc.onchange = function () { m.fromMe = fc.checked; post(fam, d); };
+  fc.onchange = function () { m.fromMe = fc.checked; changed(); };
   fm.appendChild(fc); fm.appendChild(document.createTextNode(' Send the welcome email from me'));
   more.appendChild(fm);
-  var ta = document.createElement('textarea'); ta.placeholder = 'Optional: add a personal note to the welcome email';
-  ta.value = m.message || ''; ta.onchange = function () { m.message = ta.value; post(fam, d); };
-  more.appendChild(ta); d.appendChild(more);
-  cb.onchange = function () { m.talked = cb.checked; d.className = 'fam' + (cb.checked ? ' on' : ''); post(fam, d); };
+
+  var lbl = document.createElement('div'); lbl.className = 'q'; lbl.style.marginTop = '10px';
+  lbl.textContent = 'Welcome email preview';
+  more.appendChild(lbl); more.appendChild(pv); more.appendChild(revert);
+  if (m.edited) { pv.innerHTML = m.body || ''; }
+  showMode(); if (!m.edited) refresh();
+
+  pv.onclick = function () {
+    if (m.edited) return;
+    swal({
+      title: 'Edit this message?',
+      text: 'If you edit the message, it will no longer update automatically when you change the checkboxes, and it will be sent from you.',
+      type: 'warning', showCancelButton: true, confirmButtonText: 'Edit the message'
+    }, function (ok) {
+      if (!ok) return;
+      m.edited = true; m.body = pv.innerHTML; showMode(); pv.focus(); post(fam, d);
+    });
+  };
+  pv.onblur = function () { if (m.edited) { m.body = pv.innerHTML; post(fam, d); } };
+  revert.onclick = function () {
+    m.edited = false; m.body = ''; fc.disabled = false; showMode(); refresh(); post(fam, d);
+  };
+  d.appendChild(more);
+  cb.onchange = function () { m.talked = cb.checked; d.className = 'fam' + (cb.checked ? ' on' : ''); changed(); };
   return d;
 }
 var list = document.getElementById('list');
@@ -448,13 +592,21 @@ def SaveMark(state, volunteerId):
 
     allowed = set(Demographics)
     demo = [d for d in (Data.demo or "").split("|") if d in allowed]
+    byVol = state["marks"].setdefault(famId, {})
+    existing = byVol.get(str(volunteerId), {})
+    edited = Data.edited == "1"
+    body = CleanHtml(DecodeBody(Data.body)) if edited else ""
     mark = {
         "talked": Data.talked == "1",
-        "fromMe": Data.fromMe == "1",
-        "message": (Data.message or "")[:1000],
+        # editing the message means it is sent from this volunteer
+        "fromMe": True if edited else Data.fromMe == "1",
         "demo": demo,
+        "edited": edited,
+        "body": body,
     }
-    byVol = state["marks"].setdefault(famId, {})
+    if edited:
+        mark["editedAt"] = existing.get("editedAt") if existing.get("body") == body and existing.get("editedAt") \
+            else datetime.now().isoformat()
     byVol[str(volunteerId)] = mark
     SaveState(state)
 
@@ -465,6 +617,21 @@ def SaveMark(state, volunteerId):
         print("OK (demographics not stored: {})".format(e))
         return
     print("OK")
+
+
+def PreviewMessage(state, volunteerId):
+    """HTML of the automatically generated message for the family, with the demographics currently ticked."""
+    famId = str(Data.familyId)
+    pending = GetPendingVisitors(state)
+    if famId not in pending:
+        print("Unknown family")
+        return
+    allowed = set(Demographics)
+    demo = [d for d in (Data.demo or "").split("|") if d in allowed]
+    # the sender's name only matters if the volunteer is sending it; otherwise it is the preacher's
+    senderId = volunteerId if Data.fromMe == "1" else GetPreacherPeopleId()
+    senderName = PersonName(senderId) or "Tenth Presbyterian Church"
+    print(RenderWelcome(pending[famId], demo, Data.talked == "1", senderName))
 
 
 # ==================== Tuesday morning: email the visitors ====================
@@ -481,15 +648,22 @@ def VisitorAttendedIntro(peopleId):
 
 
 def PickSender(fam, state):
-    """Returns (peopleId, talked) - the volunteer who opted in, otherwise the preacher."""
+    """Returns (peopleId, talked, editedBody).  Whoever edited the message last sends it, with their version.
+    Otherwise it comes from a volunteer who opted in, otherwise from the preacher."""
     talked = False
     sender = None
+    edited = None   # (editedAt, volunteerId, body)
     for volId, mark in state["marks"].get(str(fam["familyId"]), {}).items():
         if mark.get("talked"):
             talked = True
             if mark.get("fromMe") and sender is None:
                 sender = int(volId)
-    return (sender if sender is not None else GetPreacherPeopleId()), talked
+            if mark.get("edited") and mark.get("body"):
+                if edited is None or mark.get("editedAt", "") > edited[0]:
+                    edited = (mark.get("editedAt", ""), int(volId), mark["body"])
+    if edited is not None:
+        return edited[1], talked, edited[2]
+    return (sender if sender is not None else GetPreacherPeopleId()), talked, None
 
 
 def RunTuesdayMorning():
@@ -513,30 +687,22 @@ def RunTuesdayMorning():
         if len(recipients) == 0:
             continue
 
-        senderId, talked = PickSender(fam, state)
+        senderId, talked, editedBody = PickSender(fam, state)
         sender = model.GetPerson(senderId)
         if sender is None:
             continue
 
-        notes = []
-        for volId, mark in state["marks"].get(str(fam["familyId"]), {}).items():
-            if mark.get("talked") and (mark.get("message") or "").strip():
-                notes.append("<p>{}</p>".format(esc(mark["message"]).replace("\n", "<br/>")))
-
-        greeting = ", ".join(p["first"] for p in recipients)
-        opener = ("It was great to talk with you on Sunday." if talked
-                  else "We're so glad you were able to join us on Sunday.")
-        body = (
-            "<p>Hi {greeting},</p><p>{opener} Welcome to Tenth!</p>{notes}"
-            "<p>We'd love to see you again this Sunday. If you'd like to get to know us better, "
-            "our next <a href=\"{url}\">{cls}</a> is {when}.</p>"
-            "<p>{name}</p>"
-        ).format(greeting=esc(greeting), opener=opener, notes="".join(notes), url=InviteClass["url"],
-                 cls=esc(InviteClass["name"]), when=esc(InviteClass["when"]), name=esc(sender.Name))
+        if editedBody:
+            body = editedBody
+        else:
+            demoLabels = set(FamilyDemographics([fam["familyId"]]).get(str(fam["familyId"]), []))
+            for mark in state["marks"].get(str(fam["familyId"]), {}).values():
+                demoLabels |= set(mark.get("demo", []))
+            body = RenderWelcome(fam, demoLabels, talked, sender.Name)
 
         ids = ",".join(str(p["peopleId"]) for p in recipients)
         model.Email("PeopleIds = '{}'".format(ids), QueuedByPeopleId, ChurchFromAddress, sender.Name,
-                    "Welcome to Tenth", body)
+                    WelcomeSubject, body)
         for p in recipients:
             state["sent"][str(p["peopleId"])] = today().isoformat()
         sentCount += 1
@@ -779,7 +945,7 @@ elif Data.v == "applyanswers":
     else:
         print("Please log in to TouchPoint first.")
 
-elif Data.v == "volmark" or Data.v == "save":
+elif Data.v == "volmark" or Data.v == "save" or Data.v == "preview":
     if model.UserPeopleId > 0:
         ApplyPendingAnswers()    # opportunistic: staff opening the volunteer page also clears the queue
     state = LoadState()
@@ -788,6 +954,8 @@ elif Data.v == "volmark" or Data.v == "save":
         print("Please log in to TouchPoint, then use the link in your most recent email again.")
     elif Data.v == "save" and model.HttpMethod == "post":
         SaveMark(state, volunteerId)
+    elif Data.v == "preview" and model.HttpMethod == "post":
+        PreviewMessage(state, volunteerId)
     else:
         RenderVolunteerPage(state, volunteerId)
 
