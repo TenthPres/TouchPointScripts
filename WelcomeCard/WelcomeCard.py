@@ -476,6 +476,11 @@ function post(fam, el) {
       st.textContent = t === 'OK' ? 'Saved' : t.indexOf('OK') === 0 ? 'Saved, but demographics were not recorded' : 'Not saved - try reloading';
     });
 }
+function loadEditor(cb) {
+  if (window.CKEDITOR) { cb(); return; }
+  var s = document.createElement('script'); s.src = 'https://cdn.ckeditor.com/4.17.2/full/ckeditor.js';
+  s.onload = cb; document.head.appendChild(s);
+}
 function build(fam) {
   var m = D.mine[fam.id] = D.mine[fam.id] || {};
   var d = document.createElement('div'); d.className = 'fam' + (m.talked ? ' on' : '');
@@ -520,12 +525,26 @@ function build(fam) {
       .then(function (r) { return r.text(); })
       .then(function (t) { if (!m.edited) pv.innerHTML = t; });
   }
+  var ed = null;
+  function startEditor() {
+    // the same HTML editor (CKEditor 4) the Email Templates page uses, loaded only when someone edits
+    loadEditor(function () {
+      if (ed || !m.edited) return;
+      pv.contentEditable = 'true';
+      ed = CKEDITOR.inline(pv, {allowedContent: true, autoParagraph: false});
+      ed.on('blur', function () { if (m.edited && ed) { m.body = ed.getData(); post(fam, d); } });
+      ed.on('instanceReady', function () { ed.focus(); });
+    });
+  }
+  function stopEditor() {
+    if (ed) { ed.destroy(); ed = null; }
+    pv.contentEditable = 'false';
+  }
   function showMode() {
     pv.className = 'pv' + (m.edited ? '' : ' auto');
-    pv.contentEditable = m.edited ? 'true' : 'false';
     revert.style.display = m.edited ? '' : 'none';
     fc.disabled = !!m.edited;
-    if (m.edited) { fc.checked = true; m.fromMe = true; }
+    if (m.edited) { fc.checked = true; m.fromMe = true; startEditor(); } else { stopEditor(); }
   }
   function changed() { refresh(); post(fam, d); }
 
@@ -557,12 +576,11 @@ function build(fam) {
       type: 'warning', showCancelButton: true, confirmButtonText: 'Edit the message'
     }, function (ok) {
       if (!ok) return;
-      m.edited = true; m.body = pv.innerHTML; showMode(); pv.focus(); post(fam, d);
+      m.edited = true; m.body = pv.innerHTML; showMode(); post(fam, d);
     });
   };
-  pv.onblur = function () { if (m.edited) { m.body = pv.innerHTML; post(fam, d); } };
   revert.onclick = function () {
-    m.edited = false; m.body = ''; fc.disabled = false; showMode(); refresh(); post(fam, d);
+    m.edited = false; m.body = ''; showMode(); refresh(); post(fam, d);
   };
   d.appendChild(more);
   cb.onchange = function () { m.talked = cb.checked; d.className = 'fam' + (cb.checked ? ' on' : ''); changed(); };
