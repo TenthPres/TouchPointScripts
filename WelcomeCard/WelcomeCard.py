@@ -90,9 +90,12 @@ QuestionVolunteer = "2e7eb28a-44f7-418a-9285-9455cad7cac5"     # Your first and 
 QuestionDemographics = "84215089-0ee9-4f23-b044-a3e4ae4d323a"  # demographics checkboxes (hidden section)
 QuestionNotes = "ab47eabb-7133-4686-bd66-5173faafc1cb"         # Notes from Interaction (hidden section)
 
-# The keyworded Note written for each card.  0 = no keyword yet.
-NoteKeywordId = 0
+# The keyworded Note written for each card; the keyword is looked up by its code.
+NoteKeywordCode = "Welcome"
 NoteOwnerPeopleId = 22029
+
+# Safety switch: while False, the scheduled Monday and Tuesday runs only report what they would send.
+EmailsEnabled = False
 
 model.Transactional = True
 
@@ -248,6 +251,10 @@ def RunMondayNoon():
     list_html = "<ul>{}</ul>".format(items)
 
     volunteers = GetScheduledVolunteers()
+    if not EmailsEnabled:
+        print("Emails disabled. Would email {} volunteers about {} families.".format(len(list(volunteers)), len(families)))
+        return
+
     for v in volunteers:
         token = NewToken(state, v.PeopleId)
         link = "{}?v=volmark&t={}".format(PageUrl, token)
@@ -431,6 +438,10 @@ def RunTuesdayMorning():
         print("No pending visitors.")
         return
 
+    if not EmailsEnabled:
+        print("Emails disabled. Would email {} families.".format(len(families)))
+        return
+
     if not GetPreacherPeopleId():
         print("No default preacher configured; not sending.")
         return
@@ -538,8 +549,9 @@ def RunOnEnroll():
     if message:
         lines.append("{}: {}".format(messageType or "Message", message))
     if lines:
+        keywordIds = [r.KeywordId for r in q.QuerySql("SELECT KeywordId FROM Keyword WHERE Code = '{}'".format(NoteKeywordCode))]
         model.CreateTaskNote(NoteOwnerPeopleId, peopleId, None, None, True, None, "\n".join(lines), None,
-                             [NoteKeywordId] if NoteKeywordId else None, False)
+                             keywordIds if keywordIds else None, False)
 
 
 # ==================== Routing ====================
