@@ -587,7 +587,7 @@ function post(fam, el) {
   var body = new URLSearchParams({familyId: fam.id,
     talked: m.talked ? '1' : '0', fromMe: m.fromMe ? '1' : '0',
     edited: m.edited ? '1' : '0', body: m.edited ? btoa(unescape(encodeURIComponent(m.body || ''))) : '',
-    demo: (m.demo || []).join('|'), notes: m.notes || ''});
+    demo: (m.demo || []).join('|'), interactionNotes: m.notes || ''});
   var st = el.querySelector('.st'); st.textContent = 'Saving...';
   fetch(D.action + '?v=save', {method: 'POST', body: body})
     .then(function (r) { return r.text(); })
@@ -756,7 +756,7 @@ def SaveMark(state, volunteerId):
     if edited:
         mark["editedAt"] = existing.get("editedAt") if existing.get("body") == body and existing.get("editedAt") \
             else datetime.now().isoformat()
-    notes = (Data.notes or "")[:4000]
+    notes = (Data.interactionNotes or "")[:4000]
     mark["notes"] = notes
     byVol[str(volunteerId)] = mark
     SaveState(state)
