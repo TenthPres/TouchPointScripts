@@ -669,15 +669,19 @@ def StoreNoteAnswers(noteId, answers):
     vm = model.GetTaskNote(noteId)
     if vm is None:
         raise Exception("GetTaskNote found nothing for note {}".format(noteId))
-    from CmsData import TNDropdownList
     keywordIds = list(model.GetTaskNoteKeywordIds(noteId))
-    incoming = []
-    for k in keywordIds:
-        d = TNDropdownList()
-        d.Value = k
-        incoming.append(d)
     vm.extraQuestions = qs
-    vm.IncomingKeywords = incoming
+    if vm.IncomingKeywords is None or len(list(vm.IncomingKeywords)) == 0:
+        import clr
+        clr.AddReference("CmsData")
+        from CmsData import TNDropdownList
+        from System.Collections.Generic import List
+        incoming = List[TNDropdownList]()
+        for k in keywordIds:
+            d = TNDropdownList()
+            d.Value = k
+            incoming.Add(d)
+        vm.IncomingKeywords = incoming
     try:
         model.TaskNoteEdit(vm)
     finally:
