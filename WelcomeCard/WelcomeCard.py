@@ -574,7 +574,8 @@ def RunOnEnroll():
 def KeywordIdsForCodes(codes):
     ids = []
     for code in codes:
-        for r in q.QuerySql("SELECT KeywordId FROM Keyword WHERE Code = '{}'".format(sqlq(code))):
+        # match the code, or the name (the Prayer Request keyword's code is "PR")
+        for r in q.QuerySql("SELECT KeywordId FROM Keyword WHERE Code = '{0}' OR Description = '{0}'".format(sqlq(code))):
             ids.append(r.KeywordId)
     return ids
 
