@@ -286,12 +286,51 @@ def RunMondayNoon():
 
 # ==================== Volunteer page ====================
 
+def FamilyDemographics(familyIds):
+    """Demographic labels already recorded on each family (ticked on the kiosk form or by a volunteer):
+    {familyId (str): [label, ...]}, in display order."""
+    if not familyIds:
+        return {}
+    labelByCode = dict((c, l) for l, c in DemographicCodes.items())
+    rows = q.QuerySql("""
+        SELECT FamilyId, Field FROM FamilyExtra
+        WHERE FamilyId IN ({0}) AND Field LIKE '{1}:%' AND BitValue = 1
+    """.format(",".join(str(int(f)) for f in familyIds), sqlq(DemographicsEvPrefix)))
+    found = {}
+    for r in rows:
+        label = labelByCode.get(r.Field.split(":", 1)[1])
+        if label:
+            found.setdefault(str(r.FamilyId), set()).add(label)
+    return dict((f, [l for l in Demographics if l in labels]) for f, labels in found.items())
+
+
+def VolunteerNames(peopleIds):
+    if not peopleIds:
+        return {}
+    rows = q.QuerySql("SELECT PeopleId, NickName, FirstName, LastName FROM People WHERE PeopleId IN ({0})".format(
+        ",".join(str(int(i)) for i in peopleIds)))
+    return dict((str(r.PeopleId), "{} {}".format(r.NickName or r.FirstName or "", r.LastName or "").strip()) for r in rows)
+
+
 def RenderVolunteerPage(state, volunteerId):
     families = GetPendingVisitors(state)
+    recorded = FamilyDemographics([f["familyId"] for f in families.values()])
     mine = {}
+    others = {}
+    otherIds = set()
     for famId, byVol in state["marks"].items():
         if str(volunteerId) in byVol:
             mine[famId] = byVol[str(volunteerId)]
+        ids = [v for v, mark in byVol.items() if v != str(volunteerId) and mark.get("talked")]
+        if ids:
+            others[famId] = ids
+            otherIds.update(ids)
+    names = VolunteerNames(list(otherIds))
+    others = dict((f, [names.get(i, "another volunteer") for i in ids]) for f, ids in others.items())
+    # Anything already recorded for the family (e.g. ticked on the card) starts out checked here too.
+    for famId in set(recorded.keys()) & set(f for f in families.keys()):
+        m = mine.setdefault(famId, {})
+        m["demo"] = [l for l in Demographics if l in set(m.get("demo", [])) | set(recorded[famId])]
 
     page_data = {
         "action": "/PyScriptForm/{}".format(model.ScriptName),
@@ -302,6 +341,7 @@ def RenderVolunteerPage(state, volunteerId):
             for f in sorted(families.values(), key=lambda f: FamilyLabel(f))
         ],
         "mine": mine,
+        "others": others,
     }
 
     print("""<!DOCTYPE html>
@@ -314,7 +354,10 @@ def RenderVolunteerPage(state, volunteerId):
  .fam label.hd{font-weight:bold;font-size:1.05em;display:block}
  .more{display:none;margin-top:10px}
  .fam.on .more{display:block}
- .demo label{display:inline-block;margin:2px 10px 2px 0;font-weight:normal}
+ .demo .q{margin:0 0 4px}
+ .demo .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 16px;margin-bottom:10px}
+ .demo .grid label{font-weight:normal;margin:0}
+ .others{color:#555;font-size:.9em;margin-top:2px}
  textarea{width:100%;min-height:80px;box-sizing:border-box}
  .note{color:#777;font-size:.9em}
  .st{color:#2a7;font-size:.85em;margin-left:8px}
@@ -345,21 +388,30 @@ function build(fam) {
   h.appendChild(cb); h.appendChild(document.createTextNode(' ' + fam.label));
   var st = document.createElement('span'); st.className = 'st'; h.appendChild(st);
   d.appendChild(h);
+  var oth = D.others[fam.id];
+  if (oth && oth.length) {
+    var o = document.createElement('div'); o.className = 'others';
+    o.textContent = 'Also spoken with by ' + oth.join(', ');
+    d.appendChild(o);
+  }
   if (fam.combined) {
     var n = document.createElement('div'); n.className = 'note';
     n.textContent = 'This card may list more than one person.'; d.appendChild(n);
   }
   var more = document.createElement('div'); more.className = 'more';
   var demo = document.createElement('div'); demo.className = 'demo';
-  demo.appendChild(document.createTextNode('What do you reasonably believe about them? '));
+  var dq = document.createElement('div'); dq.className = 'q';
+  dq.textContent = "Which do you reasonably think apply to this family? If unsure, don't check.";
+  demo.appendChild(dq);
+  var grid = document.createElement('div'); grid.className = 'grid'; demo.appendChild(grid);
   D.demographics.forEach(function (name) {
     var l = document.createElement('label'); var c = document.createElement('input'); c.type = 'checkbox';
     c.checked = (m.demo || []).indexOf(name) >= 0;
     c.onchange = function () {
-      m.demo = D.demographics.filter(function (x, i) { return demo.querySelectorAll('input')[i].checked; });
+      m.demo = D.demographics.filter(function (x, i) { return grid.querySelectorAll('input')[i].checked; });
       post(fam, d);
     };
-    l.appendChild(c); l.appendChild(document.createTextNode(' ' + name)); demo.appendChild(l);
+    l.appendChild(c); l.appendChild(document.createTextNode(' ' + name)); grid.appendChild(l);
   });
   more.appendChild(demo);
   var fm = document.createElement('label'); var fc = document.createElement('input'); fc.type = 'checkbox';
