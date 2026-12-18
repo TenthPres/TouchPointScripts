@@ -104,6 +104,7 @@ NoteKeywordCodesByType = {
 QNameVolunteer = "Volunteer"                  # single-line text
 QNameDemographics = "Demographics"            # checkboxes, same labels as the form
 QNameSource = "Heard About Tenth"             # checkboxes, same labels as the form
+QNameSourceOther = "Heard About Tenth: Other" # single-line text; anything entered besides the listed options
 QNameNotes = "Interaction Notes"              # multi-line text
 QNameMessageType = "Message Type"             # dropdown: Question, Comment, Prayer Request, Facility Issue
 
@@ -565,7 +566,8 @@ def RunOnEnroll():
     StoreNoteAnswers(noteId, {
         QNameVolunteer: volunteerText,
         QNameDemographics: demoLabels,
-        QNameSource: sources,
+        QNameSource: [s for s in sources if s in SourceCodes],
+        QNameSourceOther: "; ".join(other),
         QNameNotes: notes,
         QNameMessageType: messageType,
     })
