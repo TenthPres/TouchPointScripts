@@ -52,8 +52,8 @@ IntroInvolvementId = 508         # "Intro to Tenth Lunch"; its next meeting is l
 # The website answers, for an involvement id (its next meeting) or a meeting id, with the page address and start time.
 TouchpointApiUrl = "https://www.tenth.org/touchpointApi.php"
 # Where the welcome email's links point (mostly the website, not TouchPoint).  The college class is read from its
-# TouchPoint involvement: its current name is used, and it is left out while the involvement isn't active.  The
-# website page for it comes from the website's own lookup (CollegeClassUrl is the fallback).
+# involvement: the website's lookup gives its current name and page (TouchPoint's name and CollegeClassUrl are the
+# fallbacks), and it is left out while the involvement isn't active.
 Links = {
     "smallGroups": {"url": "https://www.tenth.org/smallgroups"},
     "playgroup": {"url": "https://www.tenth.org/playgroup"},
@@ -350,6 +350,9 @@ def SiteInfo(involvementId=None, meetingId=None):
     try:
         query = "InvolvementId={}".format(int(involvementId)) if involvementId else "meetingID={}".format(int(meetingId))
         d = json.loads(model.RestGet(TouchpointApiUrl + "?" + query, {}))
+        inv = d.get("involvement") or {}
+        result["involvementUrl"] = inv.get("canonical_url") or d.get("canonical_url")
+        result["involvementTitle"] = inv.get("title")
         meeting = d.get("meeting")
         if meeting:
             result["url"] = meeting.get("canonical_url")
@@ -381,10 +384,12 @@ def TemplateData(fam, demoLabels, talked, senderName):
     if "College" in demoLabels:
         rows = list(q.QuerySql("SELECT OrganizationName FROM Organizations WHERE OrganizationId = {0} AND OrganizationStatusId = {1}".format(
             CollegeClassOrgId, OrgActiveStatusId)))
-        if rows and CollegeClassUrl:
+        info = SiteInfo(involvementId=CollegeClassOrgId)
+        url = info.get("involvementUrl") or CollegeClassUrl
+        if rows and url:
             item = model.DynamicData()
-            item.url = SiteInfo(involvementId=CollegeClassOrgId).get("url") or CollegeClassUrl
-            item.name = rows[0].OrganizationName
+            item.url = url
+            item.name = info.get("involvementTitle") or rows[0].OrganizationName
             links.college = item
     sender = model.DynamicData()
     sender.name = senderName
