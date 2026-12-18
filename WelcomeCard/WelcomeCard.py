@@ -581,15 +581,20 @@ def RunOnEnroll():
     volunteerText = volunteerTyped
     if volunteerTyped and volunteerId is None:
         volunteerText = "{} (not matched to the schedule)".format(volunteerTyped)
-    StoreNoteAnswers(noteId, {
-        QNameVolunteer: volunteerText,
-        QNameDemographics: demoLabels,
-        QNameSource: [s for s in sources if s in SourceCodes],
-        QNameSourceOther: "; ".join(other),
-        QNameNotes: notes,
-        QNameMessageType: messageType,
-        QNameShare: ShareOptionsByAnswer.get(shareAnswer, []),
-    })
+    try:
+        StoreNoteAnswers(noteId, {
+            QNameVolunteer: volunteerText,
+            QNameDemographics: demoLabels,
+            QNameSource: [s for s in sources if s in SourceCodes],
+            QNameSourceOther: "; ".join(other),
+            QNameNotes: notes,
+            QNameMessageType: messageType,
+            QNameShare: ShareOptionsByAnswer.get(shareAnswer, []),
+        })
+    except Exception as e:
+        # the note and family values are already saved; report why the answers weren't
+        model.Email("PeopleId = 12255", QueuedByPeopleId, AdminFromAddress, AdminFromName,
+                    "Welcome Card note answers not saved", "Note {}: {}".format(noteId, e))
 
 
 def HandleFacilityIssue(person, message, volunteerTyped, notes):
@@ -632,44 +637,48 @@ def sqlq(s):
 
 
 def StoreNoteAnswers(noteId, answers):
-    """Write answers to the questions defined on the note's keywords.  `answers` maps a question name to a string,
-    or to a list of selected options for a checkbox question.  Questions that don't exist are skipped, so the
-    questions can be added to the keyword at any time.  (Python has no call for this, hence the SQL.)"""
+    """Save answers to the questions on the note's keywords, using TouchPoint's own note-edit call (Python has no
+    SQL write access).  `answers` maps a question name to a string, or to a list of selected options for a
+    checkbox question.  Questions that don't exist are skipped."""
     if not noteId:
         return
     lookup = dict((k.lower(), v) for k, v in answers.items())
-    questions = q.QuerySql("""
-        SELECT kev.KeywordExtraValueId, kev.Name, kev.DataType
-        FROM KeywordExtraValue kev
-        JOIN TaskNoteKeyword tnk ON tnk.KeywordId = kev.KeywordId
-        WHERE tnk.TaskNoteId = {}""".format(noteId))
-    for qu in list(questions):
-        key = (qu.Name or "").strip().lower()
+    qs = list(model.GetExtraQuestions(noteId))
+    for qu in qs:
+        key = (qu.name or "").strip().lower()
         if key not in lookup:
             continue
-        answer = lookup[key]
-        if qu.DataType in (3, 4):                       # single-line / multi-line text
-            if not str(answer or "").strip():
-                continue
-            model.ExecuteSql("""INSERT INTO TaskNoteExtraValue (KeywordExtraValueId, TaskNoteId, ModifiedBy, ModifiedDate, DataType, Response)
-                VALUES ({}, {}, {}, GETDATE(), {}, '{}')""".format(qu.KeywordExtraValueId, noteId, NoteOwnerPeopleId, qu.DataType, sqlq(answer)))
-        elif qu.DataType == 5:                          # dropdown: the response is the option id
-            for o in q.QuerySql("SELECT KeywordExtraValueOptionId, Name FROM KeywordExtraValueOption WHERE KeywordExtraValueId = {}".format(qu.KeywordExtraValueId)):
-                if (o.Name or "").strip().lower() == str(answer or "").strip().lower():
-                    model.ExecuteSql("""INSERT INTO TaskNoteExtraValue (KeywordExtraValueId, TaskNoteId, ModifiedBy, ModifiedDate, DataType, Response)
-                        VALUES ({}, {}, {}, GETDATE(), 5, '{}')""".format(qu.KeywordExtraValueId, noteId, NoteOwnerPeopleId, o.KeywordExtraValueOptionId))
-                    break
-        elif qu.DataType == 7:                          # checkboxes: one row per option, True/False
-            chosen = [str(a).strip().lower() for a in answer]
-            if not chosen:
-                continue
-            model.ExecuteSql("""INSERT INTO TaskNoteExtraValue (KeywordExtraValueId, TaskNoteId, ModifiedBy, ModifiedDate, DataType, Response)
-                VALUES ({}, {}, {}, GETDATE(), 7, NULL)""".format(qu.KeywordExtraValueId, noteId, NoteOwnerPeopleId))
-            tnevId = q.QuerySqlInt("SELECT MAX(TaskNoteExtraValueId) FROM TaskNoteExtraValue WHERE TaskNoteId = {} AND KeywordExtraValueId = {}".format(noteId, qu.KeywordExtraValueId))
-            for o in q.QuerySql("SELECT KeywordExtraValueOptionId, Name FROM KeywordExtraValueOption WHERE KeywordExtraValueId = {}".format(qu.KeywordExtraValueId)):
-                on = (o.Name or "").strip().lower() in chosen
-                model.ExecuteSql("INSERT INTO TaskNoteExtraValueOption (TaskNoteExtraValueId, KeywordExtraValueOptionId, Response) VALUES ({}, {}, '{}')".format(
-                    tnevId, o.KeywordExtraValueOptionId, "True" if on else "False"))
+        a = lookup[key]
+        if qu.dataType in (3, 4):                       # single-line / multi-line text
+            qu.response = str(a) if a else None
+        elif qu.dataType == 5:                          # dropdown
+            for o in qu.dropdownOptions:
+                if (o.Text or "").strip().lower() == str(a or "").strip().lower():
+                    qu.dropdownResponse = o
+        elif qu.dataType == 7:                          # checkboxes
+            chosen = [str(x).strip().lower() for x in a]
+            for cb in qu.checkboxesList:
+                on = (cb.name or "").strip().lower() in chosen
+                cb.boolResponse = on
+                cb.response = "True" if on else "False"
+
+    vm = model.GetTaskNote(noteId)
+    if vm is None:
+        raise Exception("GetTaskNote found nothing for note {}".format(noteId))
+    from CmsData import TNDropdownList
+    keywordIds = list(model.GetTaskNoteKeywordIds(noteId))
+    incoming = []
+    for k in keywordIds:
+        d = TNDropdownList()
+        d.Value = k
+        incoming.append(d)
+    vm.extraQuestions = qs
+    vm.IncomingKeywords = incoming
+    try:
+        model.TaskNoteEdit(vm)
+    finally:
+        # the edit call replaces the note's keywords; make sure they are what they were
+        model.SetTaskNoteKeywordIds(noteId, keywordIds)
 
 
 # ==================== Routing ====================
