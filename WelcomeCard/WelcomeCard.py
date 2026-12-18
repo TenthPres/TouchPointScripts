@@ -46,6 +46,20 @@ InviteClass = {
     "when": "TBD",       # e.g. "Sunday, January 4 at 11:45am in the Chapel"
     "url": "https://www.tenth.org/intro",
 }
+# Where the welcome email's links point (mostly the website, not TouchPoint).  The college class is read from its
+# TouchPoint involvement: its current name is used, and it is left out while the involvement isn't active.  The
+# website page for it is below; update that address if the class is renamed.
+Links = {
+    "smallGroups": {"url": "https://www.tenth.org/smallgroups"},
+    "playgroup": {"url": "https://www.tenth.org/playgroup"},
+}
+CollegeClassOrgId = 391
+CollegeClassUrl = "https://www.tenth.org/abs/logos-life-seeing-the-world-through-the-word/"
+OrgActiveStatusId = 30
+# Links to tenth.org in the message that is actually sent get these UTM tags (utm_campaign is wf-yy-mm-dd, the
+# send date), whether the message came from the template or from a volunteer's edit.
+UtmSource = "welcome"
+SmallGroupsFirst = ["20s/30s", "Men", "Women"]
 IntroOrgId = 0                   # if set, visitors who attended this org in the last 7 days are skipped on Tuesday
 
 # The welcome email is an Email Template (Admin > Email Templates) written in Handlebars; the script renders it
@@ -53,7 +67,10 @@ IntroOrgId = 0                   # if set, visitors who attended this org in the
 #   greeting   first names, e.g. "Anna, Ben"        talked   true if a volunteer marked that they talked to them
 #   sender.name   whoever the email is from          intro.name / intro.url / intro.when   (InviteClass above)
 #   demo.<Key>    true for each demographic ticked (keys in DemoTemplateKeys)
-#   events.<key>  the next event for a group (name, url, when); not populated yet
+#   demo.Kids     true if Preschool, Elementary or Youth is ticked
+#   smallGroupsFirst   true for 20s/30s, Men and Women, who hear about small groups before anything else
+#   links.smallGroups.url / links.playgroup.url / links.college.name,url   (Links below; college is absent when
+#                 its involvement isn't active, i.e. the class isn't meeting)
 WelcomeTemplateName = "Welcome Card"
 WelcomeSubject = "Thanks for visiting Tenth!"
 DemoTemplateKeys = {
@@ -289,35 +306,59 @@ def DecodeBody(b64):
         return ""
 
 
-def EventsForDemographics(labels):
-    """TODO: the next event per demographic group, from a set of involvements.  Returns {key: {name,url,when}}."""
-    return {}
+def TagLinks(html, sendDate):
+    """Add utm_source and utm_campaign to every tenth.org link in the message (existing UTM links are left alone)."""
+    campaign = "wf-" + sendDate.strftime("%y-%m-%d")
+
+    def fix(mt):
+        quote, url = mt.group(1), mt.group(2).replace("&amp;", "&")
+        if not re.match(r"(?i)https?://([a-z0-9-]+\.)*tenth\.org(?=[/?#:]|$)", url) or "utm_source=" in url:
+            return mt.group(0)
+        frag = ""
+        if "#" in url:
+            url, frag = url.split("#", 1)
+            frag = "#" + frag
+        url += ("&" if "?" in url else "?") + "utm_source={}&utm_campaign={}".format(UtmSource, campaign) + frag
+        return "href={0}{1}{0}".format(quote, url.replace("&", "&amp;"))
+
+    return re.sub(r"(?i)href\s*=\s*([\"'])(.*?)\1", fix, html)
 
 
 def TemplateData(fam, demoLabels, talked, senderName):
     demo = model.DynamicData()
     for label, key in DemoTemplateKeys.items():
         setattr(demo, key, label in demoLabels)
+    demo.Kids = any(l in demoLabels for l in ("Children (Preschool-aged)", "Children (Elementary-aged)", "Youth (Grades 6-12)"))
+    links = model.DynamicData()
+    for k, v in Links.items():
+        if not v.get("url"):
+            continue
+        item = model.DynamicData()
+        item.url = v["url"]
+        item.name = v.get("name", "")
+        setattr(links, k, item)
+    if "College" in demoLabels:
+        rows = list(q.QuerySql("SELECT OrganizationName FROM Organizations WHERE OrganizationId = {0} AND OrganizationStatusId = {1}".format(
+            CollegeClassOrgId, OrgActiveStatusId)))
+        if rows and CollegeClassUrl:
+            item = model.DynamicData()
+            item.url = CollegeClassUrl
+            item.name = rows[0].OrganizationName
+            links.college = item
     sender = model.DynamicData()
     sender.name = senderName
     intro = model.DynamicData()
     intro.name = InviteClass["name"]
     intro.url = InviteClass["url"]
     intro.when = InviteClass["when"]
-    events = model.DynamicData()
-    for k, ev in EventsForDemographics(demoLabels).items():
-        e = model.DynamicData()
-        e.name = ev.get("name")
-        e.url = ev.get("url")
-        e.when = ev.get("when")
-        setattr(events, k, e)
     data = model.DynamicData()
     data.greeting = ", ".join(p["first"] for p in fam["people"])
     data.talked = bool(talked)
     data.demo = demo
     data.sender = sender
     data.intro = intro
-    data.events = events
+    data.links = links
+    data.smallGroupsFirst = any(l in demoLabels for l in SmallGroupsFirst)
     return data
 
 
@@ -718,6 +759,7 @@ def RunTuesdayMorning():
                 demoLabels |= set(mark.get("demo", []))
             body = RenderWelcome(fam, demoLabels, talked, sender.Name)
 
+        body = TagLinks(body, today())
         ids = ",".join(str(p["peopleId"]) for p in recipients)
         model.Email("PeopleIds = '{}'".format(ids), QueuedByPeopleId, ChurchFromAddress, sender.Name,
                     WelcomeSubject, body)
