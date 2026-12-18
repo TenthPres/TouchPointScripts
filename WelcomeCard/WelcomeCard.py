@@ -334,6 +334,7 @@ function post(fam, el) {
   fetch(D.action + '?v=save', {method: 'POST', body: body})
     .then(function (r) { return r.text(); })
     .then(function (t) {
+      t = t.trim();
       st.textContent = t === 'OK' ? 'Saved' : t.indexOf('OK') === 0 ? 'Saved, but demographics were not recorded' : 'Not saved - try reloading';
     });
 }
