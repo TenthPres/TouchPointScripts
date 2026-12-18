@@ -723,9 +723,13 @@ if EnrollingOrgId() == RegistrationOrgId and model.Data.PeopleId not in (None, "
     try:
         RunOnEnroll()
     except Exception as e:
-        # never lose a registration over this; tell the admin instead
-        model.Email("PeopleId = 12255", QueuedByPeopleId, AdminFromAddress, AdminFromName,
-                    "Welcome Card On-Enroll Exception", str(e))
+        # never lose a registration over this; no email, just keep the last error in the state file
+        try:
+            state = LoadState()
+            state["lastError"] = "{} {}".format(datetime.now().isoformat(), e)
+            SaveState(state)
+        except Exception:
+            pass
 
 elif Data.welcomeCardCaller == "MondayNoon":
     RunMondayNoon()
